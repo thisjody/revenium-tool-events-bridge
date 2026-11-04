@@ -70,6 +70,8 @@ DROP INDEX IF EXISTS outbox_ready;
 REJECTED_BY_REVENIUM = "rejected"            # a 4xx that resending can't fix
 RETRY_WINDOW_EXPIRED = "retry_window_expired"  # transient failures past the retry window
 OUTBOX_FULL = "outbox_full"                  # dropped to keep the outbox bounded
+INVALID = "invalid"                          # failed local validation; never sent
+DYNAMIC_TOOL_ID = "dynamic_tool_id"          # toolId looks per-call; never sent (requeue sends it as is)
 
 
 class Store:
@@ -226,6 +228,10 @@ class Store:
     def dead_letter(self, transaction_id: str, status: int, code: str, reason: str, now: float) -> None:
         """Move one event, just refused by Revenium, out of the send path into the dead-letter table."""
         self._move_to_dead_letter("transaction_id=?", (transaction_id,), status, code, reason, now, attempted=1)
+
+    def set_aside(self, transaction_id: str, reason: str, now: float) -> None:
+        """Dead-letter one ready event that was never sent (status 0, attempts unchanged)."""
+        self._move_to_dead_letter("transaction_id=?", (transaction_id,), 0, "", reason, now)
 
     def _move_to_dead_letter(self, where: str, args: tuple, status, code, reason: str, now: float,
                              attempted: int = 0) -> int:

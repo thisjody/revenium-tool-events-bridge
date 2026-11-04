@@ -3,6 +3,10 @@
 Reads the API key from REVENIUM_METERING_API_KEY and the address from
 REVENIUM_METERING_BASE_URL (default https://api.revenium.ai), the same
 variables Revenium's SDKs read.
+
+REVENIUM_TOOL_EVENTS_DISABLED=true turns ``tail`` and ``once`` into no-ops
+that exit 0 without reading the input or sending anything: the switch for the
+day Revenium meters execute_tool spans itself, so the two don't double-count.
 """
 
 from __future__ import annotations
@@ -44,6 +48,10 @@ def _status(args) -> int:
         store.close()
 
 
+def disabled() -> bool:
+    return os.environ.get("REVENIUM_TOOL_EVENTS_DISABLED", "").strip().lower() in ("1", "true", "yes", "on")
+
+
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(prog="revenium-tool-events")
     sub = p.add_subparsers(dest="mode", required=True)
@@ -57,6 +65,11 @@ def main(argv=None) -> int:
         sp.add_argument("--dry-run", action="store_true", help="print events instead of sending them")
         sp.add_argument("--max-wait-seconds", type=float, default=900.0)
         sp.add_argument("--poll-seconds", type=float, default=1.0)
+        sp.add_argument("--max-rps", type=float, default=100.0,
+                        help="sends per second at most (Revenium allows 100 per key; 0 = no limit)")
+        sp.add_argument("--skip-tool", action="append", default=[], metavar="TOOL_ID",
+                        help="never send this tool (already metered by @meter_tool, meterTool or another "
+                             "exporter); repeat for more")
     sp = sub.add_parser("status", help="print outbox, pending and dead-letter counts as JSON")
     sp.add_argument("--state", required=True)
     sp = sub.add_parser(
@@ -74,6 +87,10 @@ def main(argv=None) -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     if args.mode in ("status", "dead-letter"):
         return _status(args)
+    if disabled():
+        logging.getLogger("revenium_tool_events").warning(
+            "REVENIUM_TOOL_EVENTS_DISABLED is set; not reading the input and not sending")
+        return 0
 
     sender = None
     if not args.dry_run:
@@ -89,7 +106,9 @@ def main(argv=None) -> int:
         logging.getLogger("revenium_tool_events").info("sending tool events to %s", url)
         sender = HttpSender(key, url)
 
-    bridge = Bridge(Store(args.state), sender, Config(max_wait_seconds=args.max_wait_seconds))
+    config = Config(max_wait_seconds=args.max_wait_seconds, max_rps=args.max_rps,
+                    skip_tools=frozenset(args.skip_tool))
+    bridge = Bridge(Store(args.state), sender, config)
     if args.mode == "once":
         bridge.process_file(args.input)
         bridge.drain()

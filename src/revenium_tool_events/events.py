@@ -62,14 +62,14 @@ def transaction_id(trace_id: str, span_id: str) -> str:
 
 
 def _ident(value: Optional[str]) -> Optional[str]:
-    return value if value and _IDENT.match(value) else None
+    return value if value and _IDENT.fullmatch(value) else None
 
 
 def _name(value: Optional[str]) -> Optional[str]:
     if not value:
         return None
     value = value.strip()
-    return value if _NAME.match(value) else None
+    return value if _NAME.fullmatch(value) else None
 
 
 def tool_name(span: Span) -> Optional[str]:
@@ -80,6 +80,33 @@ def tool_name(span: Span) -> Optional[str]:
         if span.name.startswith("execute_tool "):
             name = span.name[len("execute_tool "):].split(" ", 1)[0]
     return _ident(name.strip()) if name else None
+
+
+def valid_job_id(job_id: Optional[str]) -> bool:
+    """Revenium's agenticJobId rule, applied the way the server applies it.
+
+    ``fullmatch``, as in revenium-python-sdk's ``is_valid_agentic_job_id``:
+    Python's ``$`` also matches before a trailing newline, so ``.match()``
+    would pass ``"job-1\\n"``, which the server refuses with a 400 that loses
+    the whole event, not just its job.
+    """
+    return isinstance(job_id, str) and _JOB_ID.fullmatch(job_id) is not None
+
+
+# A toolId that carries a per-call value. Revenium registers every toolId it
+# has not seen as a new $0 tool, so an id, a URL or a timestamp in the toolId
+# would add a registry row per call and leave every one of those calls unpriced.
+_DYNAMIC_TOOL_ID = re.compile(
+    r"://"                                                                # a URL
+    r"|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"  # a UUID
+    r"|(?=[0-9a-fA-F]*[0-9])[0-9a-fA-F]{16,}"                            # a hex id (span ids, hashes)
+    r"|[0-9]{8,}"                                                         # a long number (timestamps, row ids)
+)
+
+
+def dynamic_tool_id(tool_id: str) -> bool:
+    """True when ``tool_id`` looks like it carries a per-call value rather than naming a tool."""
+    return bool(_DYNAMIC_TOOL_ID.search(tool_id))
 
 
 def _timestamp(ns: int) -> str:
@@ -115,7 +142,8 @@ def build_event(
         "operation": "execute",
         "durationMs": int(duration_ms),
         "success": not failed,
-        "timestamp": _timestamp(span.start_ns),
+        # When the call finished, as Revenium's Python, Node and Go SDKs stamp it.
+        "timestamp": _timestamp(span.end_ns or span.start_ns),
         "traceId": span.trace_id,
     }
     if failed:
@@ -123,7 +151,7 @@ def build_event(
         event["errorMessage"] = _ident(span.attrs.get("error.type")) or "error"
     if _name(agent):
         event["agent"] = _name(agent)
-    if job_id and _JOB_ID.match(job_id):
+    if valid_job_id(job_id):
         event["agenticJobId"] = job_id
     if _name(organization):
         event["organizationName"] = _name(organization)
@@ -144,6 +172,58 @@ def build_event(
         meta["instrumentationScope"] = scope
     event["usageMetadata"] = meta
     return event
+
+
+# ToolEventMetadataResource, as published: field -> accepted JSON types.
+_STR, _OPT_STR = (str,), (str, type(None))
+_FIELDS = {
+    "transactionId": _OPT_STR, "toolId": _STR, "operation": _OPT_STR, "durationMs": (int,),
+    "success": (bool,), "errorMessage": _OPT_STR, "costUsd": (int, float, type(None)),
+    "timestamp": _STR, "agent": _OPT_STR, "organizationName": _OPT_STR, "productName": _OPT_STR,
+    "subscriberCredential": _OPT_STR, "workflowId": _OPT_STR, "agenticJobId": _OPT_STR,
+    "traceId": _OPT_STR, "usageMetadata": (dict, type(None)),
+}
+_ISO_UTC = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?Z")
+_KEY = re.compile(r"[!-~]{1,255}")
+
+
+def invalid(event: Any) -> Optional[str]:
+    """Why ``event`` would be refused, checked locally before it is sent; None when it is fine.
+
+    Mirrors the published ToolEventMetadataResource (required toolId and
+    timestamp, field types, the agenticJobId pattern) plus what the bridge
+    itself promises: a UUID transactionId usable as the Idempotency-Key and an
+    explicit ``success``. An event that fails here is never sent, so a bad
+    body can't earn the key a 4xx (Revenium cools a key down after sustained
+    4xx, which would also slow its completion metering).
+    """
+    if not isinstance(event, dict):
+        return "not an object"
+    for key, value in event.items():
+        types = _FIELDS.get(key)
+        if types is None:
+            return f"unknown field {key}"
+        if isinstance(value, bool) and bool not in types:
+            return f"{key} has the wrong type"
+        if not isinstance(value, types):
+            return f"{key} has the wrong type"
+    if not event.get("toolId"):
+        return "toolId is missing"
+    if not isinstance(event.get("timestamp"), str) or not _ISO_UTC.fullmatch(event["timestamp"]):
+        return "timestamp is missing or not ISO 8601 UTC"
+    if "success" not in event:
+        return "success is not set"
+    if isinstance(event.get("durationMs"), int) and event["durationMs"] < 0:
+        return "durationMs is negative"
+    if event.get("agenticJobId") is not None and not valid_job_id(event["agenticJobId"]):
+        return "agenticJobId does not match Revenium's pattern"
+    tid = event.get("transactionId")
+    try:
+        if not isinstance(tid, str) or str(uuid.UUID(tid)) != tid or not _KEY.fullmatch(tid):
+            return "transactionId is not a UUID"
+    except ValueError:
+        return "transactionId is not a UUID"
+    return None
 
 
 def encode(event: Mapping[str, Any]) -> str:

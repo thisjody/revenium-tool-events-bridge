@@ -64,6 +64,20 @@ class SendResult:
     outcome: str
     status: int = 0
     code: str = ""
+    # Seconds Revenium asked us to wait (its Retry-After header); 0 when it didn't say.
+    retry_after: float = 0.0
+
+
+MAX_RETRY_AFTER = 3600.0  # Revenium's error-pattern cooldown caps at one hour
+
+
+def _retry_after(headers) -> float:
+    """Revenium's Retry-After in seconds (it sends an integer), capped at an hour; 0 if absent or unreadable."""
+    try:
+        value = float((headers or {}).get("Retry-After", "") or 0)
+    except (TypeError, ValueError):
+        return 0.0
+    return min(max(value, 0.0), MAX_RETRY_AFTER) if value == value else 0.0
 
 
 def _error_code(raw: bytes) -> str:
@@ -133,7 +147,7 @@ class HttpSender:
                 code = _error_code(e.read(4096))
             except Exception:
                 code = ""
-            return SendResult(classify(e.code, code), e.code, code)
+            return SendResult(classify(e.code, code), e.code, code, _retry_after(e.headers))
         except Exception as e:  # network, TLS, timeout: fail open
             log.warning("tool event %s: send failed (%s)", transaction_id, type(e).__name__)
             return SendResult(RETRY)

@@ -261,19 +261,22 @@ def test_ingest_only_rescans_pending_spans_of_the_traces_it_touched(tmp_path, mo
 # -- an 0.1.0 state file still opens --------------------------------------------------------
 def test_a_state_file_from_0_1_0_is_migrated(tmp_path):
     db = tmp_path / "old.db"
+    k1 = _tid(1)
+    body = json.dumps({"transactionId": k1, "toolId": "x", "operation": "execute", "durationMs": 1,
+                       "success": True, "timestamp": "2025-11-01T12:00:00.000Z"})
     con = sqlite3.connect(db)
     con.executescript("""
         CREATE TABLE outbox (transaction_id TEXT PRIMARY KEY, body TEXT NOT NULL,
           state TEXT NOT NULL DEFAULT 'ready', attempts INTEGER NOT NULL DEFAULT 0, created REAL NOT NULL);
         CREATE INDEX outbox_ready ON outbox(state, created);
-        INSERT INTO outbox(transaction_id, body, created) VALUES ('k1', '{"toolId": "x"}', 1.0);
         INSERT INTO outbox(transaction_id, body, state, created) VALUES ('k2', '{"toolId": "y"}', 'rejected', 1.0);
     """)
+    con.execute("INSERT INTO outbox(transaction_id, body, created) VALUES (?, ?, 1.0)", (k1, body))
     con.commit(); con.close()
     sender = RecordingSender()
     bridge = Bridge(Store(str(db)), sender, clock=lambda: 1000.0)
     bridge.flush()
-    assert [tid for tid, _ in sender.sends] == ["k1"]
+    assert [tid for tid, _ in sender.sends] == [k1]
     counts = bridge.store.counts()
     assert counts["sent"] == 1 and counts["dead_letter"] == 1 and "rejected" not in counts
     (row,) = bridge.store.dead_letters()

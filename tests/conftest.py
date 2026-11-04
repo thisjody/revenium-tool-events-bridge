@@ -87,6 +87,7 @@ class FakeRevenium:
         self.fail_next = 0  # answer this many requests with 503 first
         self.fail_keys: Dict[str, int] = {}  # key -> this many 503s for that key (-1: forever)
         self.reject_keys: Dict[str, int] = {}  # key -> answer every request for it with this 4xx
+        self.error_headers: Dict[str, str] = {}  # extra headers on every non-2xx answer (e.g. Retry-After)
         self.lock = threading.Lock()
         outer = self
 
@@ -117,6 +118,9 @@ class FakeRevenium:
                 self.send_response(status)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(data)))
+                if status >= 300:
+                    for k, v in outer.error_headers.items():
+                        self.send_header(k, v)
                 self.end_headers()
                 self.wfile.write(data)
 
