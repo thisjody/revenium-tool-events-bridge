@@ -1,0 +1,93 @@
+# OpenTelemetry Collector recipe: GenAI traces -> Revenium (LLM spans over OTLP)
+# and -> the tool-events bridge (execute_tool spans, via a local file).
+#
+# Needs otelcol-contrib (transform, filter and file components). Tested with
+# v0.139.0. Set REVENIUM_METERING_API_KEY in the collector's environment.
+#
+# What it does, on every span before it leaves the collector:
+#   * strips content: prompts, completions, system instructions, tool
+#     definitions, tool arguments and tool results, ADK's gcp.vertex.agent.*
+#     payload attributes, every span event except "exception" (gen_ai.*.message
+#     events carry content), the message and stack trace of every exception
+#     event (its exception.type, a class name, stays), the span status
+#     message, and a revenium.api_key resource attribute if a producer set one;
+#   * maps gen_ai.agent.name to revenium.agent.name (Revenium's agent field)
+#     where a span carries it and doesn't already name a Revenium agent.
+#
+# Revenium's OTLP ingest meters model spans and skips execute_tool,
+# invoke_agent and create_agent by design. The second pipeline writes the same
+# stripped spans to a file that `revenium-tool-events tail` reads, so tool runs
+# are metered as tool events, attributed to their invoking agent.
+
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: 127.0.0.1:4318
+      grpc:
+        endpoint: 127.0.0.1:4317
+
+processors:
+  transform/strip_content:
+    error_mode: ignore
+    trace_statements:
+      - context: resource
+        statements:
+          - delete_key(attributes, "revenium.api_key")
+      - context: span
+        statements:
+          - delete_matching_keys(attributes, "^gen_ai\\.(input|output)\\.messages$")
+          - delete_matching_keys(attributes, "^gen_ai\\.(system_instructions|tool\\.definitions|tool\\.description)$")
+          - delete_matching_keys(attributes, "^gen_ai\\.tool\\.call\\.(arguments|result)$")
+          - delete_matching_keys(attributes, "^gen_ai\\.(prompt|completion)(\\..*)?$")
+          - delete_matching_keys(attributes, "^gcp\\.vertex\\.agent\\.(llm_request|llm_response|tool_call_args|tool_response|data)$")
+          - delete_matching_keys(attributes, "^(input|output)\\.value$")
+          - delete_matching_keys(attributes, "^llm\\.(input|output)_messages\\..*$")
+          - delete_key(attributes, "revenium.api_key")
+          - set(status.message, "")
+      - context: spanevent
+        statements:
+          - delete_matching_keys(attributes, "^exception\\.(message|stacktrace|escaped)$")
+
+  transform/agent_name:
+    error_mode: ignore
+    trace_statements:
+      - context: span
+        statements:
+          - set(attributes["revenium.agent.name"], attributes["gen_ai.agent.name"]) where attributes["gen_ai.agent.name"] != nil and attributes["revenium.agent.name"] == nil
+
+  # Span events other than "exception" go: they carry message content.
+  # Exception events stay, stripped above to their exception.type.
+  filter/drop_span_events:
+    error_mode: ignore
+    traces:
+      spanevent:
+        - 'name != "exception"'
+
+  batch: {}
+
+exporters:
+  otlphttp/revenium:
+    endpoint: https://api.revenium.ai/meter/v2/otlp
+    headers:
+      x-api-key: ${env:REVENIUM_METERING_API_KEY}
+    compression: gzip
+
+  # The bridge reads this. Keep it on local disk the bridge can reach.
+  file/tool_bridge:
+    path: /var/lib/otel/genai-traces.jsonl
+    format: json
+    rotation:
+      max_megabytes: 100
+      max_backups: 3
+
+service:
+  pipelines:
+    traces/revenium:
+      receivers: [otlp]
+      processors: [transform/strip_content, transform/agent_name, filter/drop_span_events, batch]
+      exporters: [otlphttp/revenium]
+    traces/tool_bridge:
+      receivers: [otlp]
+      processors: [transform/strip_content, transform/agent_name, filter/drop_span_events]
+      exporters: [file/tool_bridge]
