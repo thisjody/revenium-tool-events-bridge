@@ -36,16 +36,27 @@ agent framework --OTLP--> OTel Collector --+--> Revenium OTLP (model spans, mete
 
 | Field | From |
 |---|---|
-| `transactionId` | `uuid5` of trace id + span id |
-| `toolId` | `gen_ai.tool.name` |
+| `transactionId` | `uuid5` of trace id + span id. Revenium parses it as a UUID; an OTel span id isn't one. Also the `Idempotency-Key` |
+| `toolId` | `gen_ai.tool.name` (see [Keep `toolId` low-cardinality](#keep-toolid-low-cardinality)) |
 | `operation` | `"execute"` (the SDK's default) |
-| `durationMs`, `timestamp` | span start/end |
-| `success` | span status is not ERROR and the span has no `error.type` |
+| `durationMs` | span end minus start |
+| `timestamp` | span end, in milliseconds: when the call finished, as Revenium's Python, Node and Go SDKs stamp it |
+| `success` | always sent, `true` or `false`: span status is not ERROR and the span has no `error.type` |
 | `errorMessage` | on failure only: the exception **class**, `error.type` or, on a failed span, `exception.type` from its exception event; otherwise `"error"` |
 | `agent` | span's own `revenium.agent.name`/`gen_ai.agent.name`, else nearest `invoke_agent` ancestor's, else resource `revenium.agent.name` |
-| `agenticJobId`, `organizationName`, `productName` | `revenium.job.id`, `revenium.organization.name`, `revenium.product.name`: the first found on the span or its ancestors, up to and including the nearest `invoke_agent` span; otherwise the resource |
+| `agenticJobId`, `organizationName`, `productName` | `revenium.job.id`, `revenium.organization.name`, `revenium.product.name`: the first found on the span or its ancestors, up to and including the nearest `invoke_agent` span; otherwise the resource. `agenticJobId` is sent only when the whole value matches Revenium's pattern (the rule `revenium-python-sdk` applies); otherwise it's left out and the event still goes |
 | `traceId` | the OTel trace id, to line up with completions in Trace Analytics |
 | `usageMetadata` | `spanId`, plus `toolType`, `toolCallId`, `agentId` and `instrumentationScope` when present |
+
+### Keep `toolId` low-cardinality
+
+Revenium registers every `toolId` it hasn't seen as a new tool priced at $0 (BACK-5127 in `revenium-mcp`). Strict ingestion doesn't cover tools. So a `toolId` that carries a per-call value, such as an argument, a URL, a call id or a timestamp, adds a registry row per call, and every one of those calls is metered at $0.
+
+`toolId` is `gen_ai.tool.name` and nothing else: never arguments, never `gen_ai.tool.call.id` (that goes in `usageMetadata.toolCallId`). Name tools the way you'd register them, one name per priced tool, and register each name in the Tool Registry before it's sent. As a guard, a tool event whose `toolId` contains a URL, a UUID, a hex id of 16 or more characters or a number of 8 or more digits is not sent. It goes to the dead-letter table with reason `dynamic_tool_id`. If that name really is stable, requeue it and it is sent as it is.
+
+### Agentic jobs must exist first
+
+Revenium creates a job for any `agenticJobId` it hasn't seen. Its name and type stay empty, and the job's real create later gets a 409 and can't set them. hermes-revenium learned this and only links to a job it has already created. This bridge doesn't create jobs. Set `revenium.job.id` only on spans whose job your code has already created with Revenium's jobs API. Otherwise leave it unset and the tool events go without a job.
 
 ### What it never sends
 
@@ -61,16 +72,23 @@ Each event in the outbox is sent on its own schedule. Tool events don't depend o
 | Revenium answers | The event | Sending |
 |---|---|---|
 | 2xx, or `409 idempotency_key_mismatch` | marked sent | continues |
-| 400, 413, 422, other 409s and other 4xx | moved to the **dead-letter table** with its HTTP status, error code and reason `rejected`, logged by event key | continues |
+| 400, 413, 422, other 409s and other 4xx | moved to the **dead-letter table** with its HTTP status, error code and reason `rejected`, logged by event key | continues; five in a row pause the pass |
 | 5xx, 408, 425, `409 idempotency_key_in_progress`, a timeout or network error | retried later under the same `Idempotency-Key` and body, with its own backoff (1 s, 2 s, 4 s ... up to 5 minutes) | continues |
 | 429 | retried later, as above | pauses this pass; the bridge backs off |
 | a 3xx, 401, 403 or 404 (wrong address or key, for every event) | kept | pauses; the bridge backs off up to 5 minutes |
 
 Five transient failures in a row read as an outage, not a bad event, and pause the pass too, so the bridge doesn't hammer an endpoint that's down. A single failing event never slows the rest.
 
+**Staying inside Revenium's limits** ([Rate Limits](https://docs.revenium.io/integrations/rate-limits)):
+- Sends are paced to 100 per second, Revenium's per-key ceiling on `/meter/v2/**`. If an SDK meters completions under the same key, lower `--max-rps` so the two together stay under 100.
+- Five 4xx rejections in a row pause the pass. Revenium puts a key with sustained 4xx into a cooldown that doubles up to an hour, and that would also slow the key's completion metering.
+- Every pause waits at least as long as Revenium's `Retry-After`, and a retried event waits at least that long too.
+- Every event is checked locally before it is sent: the published schema's fields and types, the required `toolId` and `timestamp`, the `agenticJobId` pattern, an explicit `success`, and a UUID `transactionId` that equals the `Idempotency-Key`. An event that fails is never sent. It goes to the dead-letter table with reason `invalid`, so a bad body can't put the key into that cooldown.
+
 An event also goes to the dead-letter table when:
 - it is still failing transiently 24 hours after it was queued (reason `retry_window_expired`). Revenium deduplicates a resend under the same key for 24 hours, so retrying past that could store a second event if an earlier attempt landed unseen;
-- the outbox holds more than 100,000 unsent events (reason `outbox_full`, oldest first).
+- the outbox holds more than 100,000 unsent events (reason `outbox_full`, oldest first);
+- it fails the local check before sending (reason `invalid`) or its `toolId` looks per-call (reason `dynamic_tool_id`). Neither was ever sent.
 
 Dead-letter rows keep the event body, which carries no content (see below), so they can be sent again. Logs and the CLI show only the event key, status, code, reason and attempt count. The table is capped at 100,000 rows, oldest forgotten first, with a log line.
 
@@ -82,11 +100,21 @@ revenium-tool-events dead-letter --state state.db --requeue <transactionId> ... 
 
 A requeued event goes back in the outbox under the same key and body, and the running bridge sends it. Requeue refuses an event that may already be stored (a timeout, 408, 429 or 5xx, or reason `retry_window_expired`) once it is more than 24 hours old, because Revenium no longer deduplicates its key and a resend could bill it twice; `--force` overrides that. A state file from 0.1.0 has its rejected and dropped events moved into the dead-letter table when it is opened.
 
+## Running alongside Revenium's own metering
+
+The bridge meters only tool runs that nothing else meters. Three setups would count a tool run twice, under different keys, so Revenium's idempotency can't merge them:
+
+- **`@meter_tool` / `meterTool` on the same function.** Revenium's Python and Node SDKs send their own tool event, with their own `transactionId`. Meter each tool one way. Either remove the decorator, or pass the tool's name to `--skip-tool` (repeat it for more) and the bridge never sends that tool.
+- **hermes-revenium on the same host.** Its `post_tool_call` hook ships every Hermes tool call through `revenium meter tool-event`. If that Hermes also exports OTel spans to the collector, either keep its spans out of the bridge's file or `--skip-tool` its tools.
+- **If Revenium starts metering `execute_tool` spans itself.** Today its OTLP endpoint skips them on purpose. If that changes, set `REVENIUM_TOOL_EVENTS_DISABLED=true`. `tail` and `once` then exit at once, without reading the input or sending. The state file is untouched, so if you turn the bridge back on it resumes from where it stopped.
+
+The bridge sends no model calls, so it never double-counts completions an SDK or Revenium's OTLP endpoint already meters.
+
 ## What it does not do
 
 - It has not been run against a live Revenium account. Whether Revenium accepts the events is untested.
 - It doesn't register tools. Register each `toolId` in Revenium's Tool Registry to price it.
-- It doesn't create agentic jobs or report outcomes.
+- It doesn't create agentic jobs or report outcomes (see [Agentic jobs must exist first](#agentic-jobs-must-exist-first)).
 - It reads OTLP/JSON lines from a file. It is not an OTLP receiver or a collector component.
 - `once` mode sends every pending tool span when it finishes, so a tool whose agent span hasn't been written yet goes unattributed. Use `tail` for live input.
 - It trusts its input. Any local process that can post to the collector's loopback receiver can create tool events.
@@ -100,6 +128,9 @@ export REVENIUM_METERING_API_KEY=rev_mk_...         # same variable Revenium's S
 revenium-tool-events tail --input /var/lib/otel/genai-traces.jsonl --state /var/lib/revenium-tool-events/state.db
 revenium-tool-events once --input traces.jsonl --state /tmp/s.db --dry-run   # print events, send nothing
 revenium-tool-events status --state /var/lib/revenium-tool-events/state.db       # counts, including dead letters
+# --max-rps 50          share the key's 100 rps with an SDK
+# --skip-tool lookup    a tool already metered by @meter_tool / meterTool
+# REVENIUM_TOOL_EVENTS_DISABLED=true    switch the bridge off
 ```
 
 ### Collector recipe
@@ -138,7 +169,8 @@ What the tests check:
 - the right agent for each tool, including when the agent span arrives exports later and when agents nest;
 - rejection of unknown operations and agent spans;
 - no tokens or cost on a tool whose child is an LLM call;
-- the exception class only on failure.
+- the exception class only on failure;
+- Revenium's own rules for tool events (`tests/test_revenium_rules.py`): a UUIDv5 `transactionId` that is the `Idempotency-Key`, per-call `toolId`s held back, `agenticJobId` only when valid, an explicit `success`, `toolCallId` in `usageMetadata`, sends under 100 per second, a pause after sustained 4xx, `Retry-After` honoured, invalid bodies never sent, `--skip-tool`, the off switch, and the end-time `timestamp` the SDKs use.
 
 ## License
 
