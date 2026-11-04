@@ -28,7 +28,8 @@ agent framework --OTLP--> OTel Collector --+--> Revenium OTLP (model spans, mete
 - **Attributes each tool run to its agent.** The agent is the nearest `invoke_agent` ancestor. A nested agent run inside a tool, such as an ADK `AgentTool` or a Strands agent-as-tool, gets its own agent. Agent spans are read for their name only and are never emitted. Agent spans end after the tools they run, so they usually arrive in a later export. The bridge holds a tool span until its agent span arrives, or until `--max-wait-seconds` (default 900), and then sends it without an agent.
 - **Sends one event per tool run.** `transactionId` is `uuid5(namespace, "<trace_id>:<span_id>")`. The body is canonical JSON built only from the span, its ancestors and its resource. Every send carries `Idempotency-Key: <transactionId>`. The bridge keeps a sent flag per event in SQLite. If that state is lost and the input is replayed within Revenium's 24-hour window, Revenium replays its first answer for the same key and body ([Idempotency](https://docs.revenium.io/integrations/idempotency)). A replay that resolves differently gets `409 idempotency_key_mismatch`, for example a tool sent unattributed after a timeout and replayed later with its agent. The bridge counts that as delivered, because Revenium already holds an event for that tool run.
 - **Crash-safe.** Each input line, its pending tool spans, its finished events and the new file offset are committed in one SQLite transaction. A crash replays at most one line. Events not yet marked sent are re-sent under the same key.
-- **Fails open.** Lines that aren't JSON, malformed exports, out-of-range span times and lines over 64 MB are skipped and logged, and the bridge moves on. When Revenium is unreachable or returns 429/5xx, events wait in the outbox (bounded, oldest dropped first, logged), and sends back off up to 5 minutes. A redirect or a 401/403/404 holds the outbox the same way. The bridge runs beside the process that produced the spans and never raises into it.
+- **One bad event never stops metering.** See [Delivery](#delivery-and-the-dead-letter-table).
+- **Fails open.** Lines that aren't JSON, malformed exports, out-of-range span times and lines over 64 MB are skipped and logged, and the bridge moves on. The bridge runs beside the process that produced the spans and never raises into it.
 - **Follows rotation.** The input is read through an open handle, like `tail -F`. When the collector rotates the file, the bridge reads the old file to its end before switching to the new one. If the file is replaced while the bridge is stopped, the new file is read from the start, and lines written to the old file after the bridge's last read are missed.
 
 ### What an event carries
@@ -53,6 +54,34 @@ agent framework --OTLP--> OTel Collector --+--> Revenium OTLP (model spans, mete
 - **Tokens or `costUsd`.** Model calls under a tool are already metered as completions, and the tool's price comes from Revenium's Tool Registry.
 - **`subscriberCredential`.**
 
+## Delivery and the dead-letter table
+
+Each event in the outbox is sent on its own schedule. Tool events don't depend on each other: each carries its own `transactionId`, timestamp, agent and trace, so the order they reach Revenium doesn't change what Revenium records. A failing event steps aside and the ones behind it go out.
+
+| Revenium answers | The event | Sending |
+|---|---|---|
+| 2xx, or `409 idempotency_key_mismatch` | marked sent | continues |
+| 400, 413, 422, other 409s and other 4xx | moved to the **dead-letter table** with its HTTP status, error code and reason `rejected`, logged by event key | continues |
+| 5xx, 408, 425, `409 idempotency_key_in_progress`, a timeout or network error | retried later under the same `Idempotency-Key` and body, with its own backoff (1 s, 2 s, 4 s ... up to 5 minutes) | continues |
+| 429 | retried later, as above | pauses this pass; the bridge backs off |
+| a 3xx, 401, 403 or 404 (wrong address or key, for every event) | kept | pauses; the bridge backs off up to 5 minutes |
+
+Five transient failures in a row read as an outage, not a bad event, and pause the pass too, so the bridge doesn't hammer an endpoint that's down. A single failing event never slows the rest.
+
+An event also goes to the dead-letter table when:
+- it is still failing transiently 24 hours after it was queued (reason `retry_window_expired`). Revenium deduplicates a resend under the same key for 24 hours, so retrying past that could store a second event if an earlier attempt landed unseen;
+- the outbox holds more than 100,000 unsent events (reason `outbox_full`, oldest first).
+
+Dead-letter rows keep the event body, which carries no content (see below), so they can be sent again. Logs and the CLI show only the event key, status, code, reason and attempt count. The table is capped at 100,000 rows, oldest forgotten first, with a log line.
+
+```bash
+revenium-tool-events status --state state.db        # {"dead_letter": 1, "pending": 0, "ready": 2, "retrying": 1, "sent": 40}
+revenium-tool-events dead-letter --state state.db   # one JSON line per dead-lettered event
+revenium-tool-events dead-letter --state state.db --requeue <transactionId> ...   # or --requeue-all
+```
+
+A requeued event goes back in the outbox under the same key and body, and the running bridge sends it. Requeue refuses an event that may already be stored (a timeout, 408, 429 or 5xx, or reason `retry_window_expired`) once it is more than 24 hours old, because Revenium no longer deduplicates its key and a resend could bill it twice; `--force` overrides that. A state file from 0.1.0 has its rejected and dropped events moved into the dead-letter table when it is opened.
+
 ## What it does not do
 
 - It has not been run against a live Revenium account. Whether Revenium accepts the events is untested.
@@ -70,6 +99,7 @@ export REVENIUM_METERING_API_KEY=rev_mk_...         # same variable Revenium's S
 # export REVENIUM_METERING_BASE_URL=https://...     # optional, as in the SDKs
 revenium-tool-events tail --input /var/lib/otel/genai-traces.jsonl --state /var/lib/revenium-tool-events/state.db
 revenium-tool-events once --input traces.jsonl --state /tmp/s.db --dry-run   # print events, send nothing
+revenium-tool-events status --state /var/lib/revenium-tool-events/state.db       # counts, including dead letters
 ```
 
 ### Collector recipe
@@ -94,8 +124,8 @@ The tests run on real spans. `fixtures/adk` and `fixtures/strands` hold JSONL ca
 They were exported in tiny batches, so tool spans arrive before the agent spans that own them.
 
 ```bash
-pip install -e '.[test]' revenium-python-sdk respx
-pytest
+uv run --extra test pytest -q                                            # the suite
+uv run --extra test --with revenium-python-sdk --with respx pytest -q    # plus parity with Revenium's own SDK
 ```
 
 What the tests check:
@@ -103,6 +133,8 @@ What the tests check:
 - every event uses only fields the SDK itself sends (its real POST, caught with respx), with the same JSON types;
 - planted API keys, tool arguments, exception messages and status messages never reach the wire, the logs or the state file;
 - one event per tool run, through a retried export, a full replay, a lost state file (deduplicated by a fake Revenium with the documented idempotency rules), a 503 retry, a crash mid-line and a crash between the POST and the sent mark;
+- a poison event (5xx forever, a timeout, or a 4xx) doesn't stop the events behind it; a rejected event is dead-lettered with its status and logged by key only; a transient failure backs off and is stored exactly once; an outage or a 429 pauses sending; dead letters show in the CLI and can be requeued;
+- a new line only re-checks the pending tool spans of its own traces;
 - the right agent for each tool, including when the agent span arrives exports later and when agents nest;
 - rejection of unknown operations and agent spans;
 - no tokens or cost on a tool whose child is an LLM call;

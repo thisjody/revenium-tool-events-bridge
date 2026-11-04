@@ -4,7 +4,15 @@ Tables:
   spans    a skeleton of every span seen (ids, parent, operation, agent and job
            names). No content: the span parser never reads any.
   pending  tool spans waiting for their owning agent span to arrive.
-  outbox   finished tool events, keyed by transactionId, with a sent flag.
+  outbox   finished tool events, keyed by transactionId, with a state
+           ('ready', 'sent' or 'dead') and, for a transient failure, when the
+           next attempt is due.
+  dead_letter
+           events that will not be sent without an operator: rejected by
+           Revenium, still failing after the retry window, or dropped from a
+           full outbox. One row per event key with its HTTP status, error code
+           and reason. The body (the event itself, content-free) is kept so
+           ``revenium-tool-events dead-letter --requeue`` can send it again.
   meta     the input file offset.
 
 Everything one input line changes is written in a single transaction together
@@ -16,7 +24,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from dataclasses import asdict
-from typing import Iterable, Iterator, List, Optional, Tuple
+from typing import Iterable, List, Optional, Tuple
 
 from .otlp import Span
 
@@ -37,9 +45,31 @@ CREATE TABLE IF NOT EXISTS outbox (
   state TEXT NOT NULL DEFAULT 'ready', attempts INTEGER NOT NULL DEFAULT 0,
   created REAL NOT NULL
 );
-CREATE INDEX IF NOT EXISTS outbox_ready ON outbox(state, created);
+CREATE TABLE IF NOT EXISTS dead_letter (
+  transaction_id TEXT PRIMARY KEY, body TEXT NOT NULL,
+  status INTEGER NOT NULL, code TEXT NOT NULL, reason TEXT NOT NULL,
+  attempts INTEGER NOT NULL, created REAL NOT NULL, dead_at REAL NOT NULL
+);
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 """
+
+# Columns added after 0.1.0; an older state file gets them on open.
+_OUTBOX_COLUMNS = {
+    "next_attempt": "REAL NOT NULL DEFAULT 0",  # wall-clock time a retry is due; 0 = now
+    "last_status": "INTEGER NOT NULL DEFAULT 0",
+    "last_code": "TEXT NOT NULL DEFAULT ''",
+}
+
+_INDEXES = """
+CREATE INDEX IF NOT EXISTS outbox_due ON outbox(state, next_attempt, created);
+CREATE INDEX IF NOT EXISTS pending_age ON pending(first_seen);
+DROP INDEX IF EXISTS outbox_ready;
+"""
+
+# Dead-letter reasons.
+REJECTED_BY_REVENIUM = "rejected"            # a 4xx that resending can't fix
+RETRY_WINDOW_EXPIRED = "retry_window_expired"  # transient failures past the retry window
+OUTBOX_FULL = "outbox_full"                  # dropped to keep the outbox bounded
 
 
 class Store:
@@ -48,6 +78,26 @@ class Store:
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.execute("PRAGMA synchronous=FULL")
         self.db.executescript(_SCHEMA)
+        have = {r[1] for r in self.db.execute("PRAGMA table_info(outbox)")}
+        for name, decl in _OUTBOX_COLUMNS.items():
+            if name not in have:
+                self.db.execute(f"ALTER TABLE outbox ADD COLUMN {name} {decl}")
+        self.db.executescript(_INDEXES)
+        # 0.1.0 parked refused events in the outbox as 'rejected' or 'dropped'.
+        # Give them to the dead-letter table so they stay visible and requeueable.
+        for old_state, reason in (("rejected", REJECTED_BY_REVENIUM), ("dropped", OUTBOX_FULL)):
+            self.begin()
+            try:
+                self.db.execute(
+                    "INSERT OR IGNORE INTO dead_letter SELECT transaction_id, body, 0, '', ?, attempts, created, "
+                    "created FROM outbox WHERE state=?",
+                    (reason, old_state),
+                )
+                self.db.execute("UPDATE outbox SET state='dead' WHERE state=?", (old_state,))
+                self.commit()
+            except Exception:
+                self.rollback()
+                raise
 
     def close(self) -> None:
         self.db.close()
@@ -117,10 +167,27 @@ class Store:
             (span.trace_id, span.span_id, json.dumps(asdict(span)), now),
         )
 
-    def pending(self) -> Iterator[Tuple[Span, float]]:
-        rows = self.db.execute("SELECT span_json, first_seen FROM pending ORDER BY first_seen").fetchall()
-        for span_json, first_seen in rows:
-            yield Span(**json.loads(span_json)), first_seen
+    def pending(self, trace_ids: Optional[Iterable[str]] = None,
+                seen_before: Optional[float] = None) -> List[Tuple[Span, float]]:
+        """Pending tool spans: all of them, those in ``trace_ids``, or those first seen before ``seen_before``.
+
+        A pending span can only resolve when a span of its own trace arrives,
+        so ingest looks only at the traces in the new line, and housekeeping
+        only at spans whose wait is over. Neither rescans the whole table.
+        """
+        if trace_ids is not None:
+            rows: List[Tuple[str, float]] = []
+            for trace_id in sorted(set(trace_ids)):
+                rows += self.db.execute(
+                    "SELECT span_json, first_seen FROM pending WHERE trace_id=? ORDER BY first_seen", (trace_id,)
+                ).fetchall()
+        elif seen_before is not None:
+            rows = self.db.execute(
+                "SELECT span_json, first_seen FROM pending WHERE first_seen <= ? ORDER BY first_seen", (seen_before,)
+            ).fetchall()
+        else:
+            rows = self.db.execute("SELECT span_json, first_seen FROM pending ORDER BY first_seen").fetchall()
+        return [(Span(**json.loads(span_json)), first_seen) for span_json, first_seen in rows]
 
     def drop_pending(self, span: Span) -> None:
         self.db.execute("DELETE FROM pending WHERE trace_id=? AND span_id=?", (span.trace_id, span.span_id))
@@ -132,43 +199,164 @@ class Store:
             (transaction_id, body, now),
         )
 
-    def ready(self, limit: int) -> List[Tuple[str, str]]:
+    def ready(self, limit: int, now: float) -> List[Tuple[str, str, int]]:
+        """Events due for a send: (transactionId, body, attempts so far), soonest first."""
         return self.db.execute(
-            "SELECT transaction_id, body FROM outbox WHERE state='ready' ORDER BY created LIMIT ?",
-            (limit,),
+            "SELECT transaction_id, body, attempts FROM outbox WHERE state='ready' AND next_attempt <= ? "
+            "ORDER BY next_attempt, created, rowid LIMIT ?",
+            (now, limit),
         ).fetchall()
 
-    def mark(self, transaction_id: str, state: str) -> None:
+    def mark_sent(self, transaction_id: str, status: int) -> None:
         self.db.execute(
-            "UPDATE outbox SET state=?, attempts=attempts+1 WHERE transaction_id=?",
-            (state, transaction_id),
+            "UPDATE outbox SET state='sent', attempts=attempts+1, last_status=?, last_code='' WHERE transaction_id=?",
+            (status, transaction_id),
+        )
+
+    def schedule_retry(self, transaction_id: str, due: float, status: int, code: str) -> None:
+        """A transient failure: try this event again at ``due``. Other events go on being sent."""
+        self.db.execute(
+            "UPDATE outbox SET attempts=attempts+1, next_attempt=?, last_status=?, last_code=? WHERE transaction_id=?",
+            (due, status, code, transaction_id),
         )
 
     def bump_attempt(self, transaction_id: str) -> None:
         self.db.execute("UPDATE outbox SET attempts=attempts+1 WHERE transaction_id=?", (transaction_id,))
 
-    def counts(self) -> dict:
-        out = {s: n for s, n in self.db.execute("SELECT state, COUNT(*) FROM outbox GROUP BY state")}
-        out["pending"] = self.db.execute("SELECT COUNT(*) FROM pending").fetchone()[0]
-        return out
+    def dead_letter(self, transaction_id: str, status: int, code: str, reason: str, now: float) -> None:
+        """Move one event, just refused by Revenium, out of the send path into the dead-letter table."""
+        self._move_to_dead_letter("transaction_id=?", (transaction_id,), status, code, reason, now, attempted=1)
 
-    def trim_outbox(self, max_ready: int) -> int:
-        """Drop the oldest ready events beyond ``max_ready``; returns how many."""
+    def _move_to_dead_letter(self, where: str, args: tuple, status, code, reason: str, now: float,
+                             attempted: int = 0) -> int:
+        """Dead-letter every ready event matching ``where``, in one transaction; returns how many.
+
+        ``status`` and ``code`` are values, or None to keep each event's last
+        recorded failure.
+        """
+        own = not self.db.in_transaction
+        if own:
+            self.begin()
+        try:
+            self.db.execute(
+                "INSERT OR REPLACE INTO dead_letter "
+                "SELECT transaction_id, body, COALESCE(?, last_status), COALESCE(?, last_code), ?, "
+                f"attempts + ?, created, ? FROM outbox WHERE state='ready' AND ({where})",
+                (status, code, reason, attempted, now) + args,
+            )
+            n = self.db.execute(
+                f"UPDATE outbox SET state='dead', attempts=attempts + ? WHERE state='ready' AND ({where})",
+                (attempted,) + args,
+            ).rowcount
+            if own:
+                self.commit()
+            return n
+        except Exception:
+            if own:
+                self.rollback()
+            raise
+
+    def expire_retries(self, created_before: float, now: float) -> int:
+        """Dead-letter events still failing transiently after the retry window."""
+        return self._move_to_dead_letter(
+            "next_attempt > 0 AND created < ?", (created_before,), None, None, RETRY_WINDOW_EXPIRED, now
+        )
+
+    def trim_outbox(self, max_ready: int, now: float) -> int:
+        """Dead-letter the oldest ready events beyond ``max_ready``; returns how many."""
         n = self.db.execute("SELECT COUNT(*) FROM outbox WHERE state='ready'").fetchone()[0]
         excess = n - max_ready
-        if excess > 0:
-            self.db.execute(
-                "UPDATE outbox SET state='dropped' WHERE transaction_id IN ("
-                "SELECT transaction_id FROM outbox WHERE state='ready' ORDER BY created LIMIT ?)",
-                (excess,),
-            )
-            return excess
-        return 0
+        if excess <= 0:
+            return 0
+        return self._move_to_dead_letter(
+            "transaction_id IN (SELECT transaction_id FROM outbox WHERE state='ready' ORDER BY created, rowid LIMIT ?)",
+            (excess,), None, None, OUTBOX_FULL, now,
+        )
+
+    def trim_dead_letter(self, max_rows: int) -> int:
+        """Forget the oldest dead-letter rows beyond ``max_rows``; returns how many."""
+        n = self.db.execute("SELECT COUNT(*) FROM dead_letter").fetchone()[0]
+        excess = n - max_rows
+        if excess <= 0:
+            return 0
+        self.db.execute(
+            "DELETE FROM dead_letter WHERE transaction_id IN ("
+            "SELECT transaction_id FROM dead_letter ORDER BY dead_at, transaction_id LIMIT ?)",
+            (excess,),
+        )
+        return excess
+
+    def counts(self) -> dict:
+        # 'dead' outbox rows are bookkeeping until pruned; the dead_letter table is the count that matters.
+        out = {s: n for s, n in self.db.execute(
+            "SELECT state, COUNT(*) FROM outbox WHERE state != 'dead' GROUP BY state")}
+        out["pending"] = self.db.execute("SELECT COUNT(*) FROM pending").fetchone()[0]
+        out["retrying"] = self.db.execute(
+            "SELECT COUNT(*) FROM outbox WHERE state='ready' AND next_attempt > 0").fetchone()[0]
+        out["dead_letter"] = self.db.execute("SELECT COUNT(*) FROM dead_letter").fetchone()[0]
+        return out
+
+    def dead_letters(self, limit: int = 100) -> List[dict]:
+        """Dead-lettered events, newest first: key, status, code, reason, attempts, times. No body."""
+        cols = ("transactionId", "status", "code", "reason", "attempts", "created", "deadAt")
+        rows = self.db.execute(
+            "SELECT transaction_id, status, code, reason, attempts, created, dead_at FROM dead_letter "
+            "ORDER BY dead_at DESC, transaction_id LIMIT ?",
+            (limit,),
+        ).fetchall()
+        return [dict(zip(cols, r)) for r in rows]
+
+    def requeue(self, transaction_ids: Optional[Iterable[str]], now: float, window_seconds: float = 86400.0,
+                force: bool = False) -> Tuple[int, List[str]]:
+        """Put dead-lettered events back in the outbox, same key and body; all of them if ids is None.
+
+        Returns (requeued, refused ids). Without ``force``, an event is refused
+        when an earlier attempt may have reached Revenium unseen (a timeout,
+        408, 429 or 5xx, or reason retry_window_expired) and it was first
+        queued more than ``window_seconds`` ago: Revenium no longer
+        deduplicates its key, so a resend could store it twice.
+        """
+        self.begin()
+        try:
+            if transaction_ids is None:
+                ids = [r[0] for r in self.db.execute("SELECT transaction_id FROM dead_letter ORDER BY dead_at")]
+            else:
+                ids = list(dict.fromkeys(transaction_ids))
+            n, refused = 0, []
+            for tid in ids:
+                row = self.db.execute(
+                    "SELECT body, status, reason, attempts, created FROM dead_letter WHERE transaction_id=?", (tid,)
+                ).fetchone()
+                if row is None:
+                    continue
+                body, status, reason, attempts, created = row
+                # A 4xx rejection was refused outright, and a never-attempted event was never sent.
+                maybe_landed = reason == RETRY_WINDOW_EXPIRED or (
+                    reason != REJECTED_BY_REVENIUM and attempts > 0 and (status in (0, 408, 429) or status >= 500))
+                if maybe_landed and now - created > window_seconds and not force:
+                    refused.append(tid)
+                    continue
+                self.db.execute(
+                    "INSERT OR REPLACE INTO outbox(transaction_id, body, state, attempts, created, next_attempt, "
+                    "last_status, last_code) VALUES (?, ?, 'ready', 0, ?, 0, 0, '')",
+                    (tid, body, now),
+                )
+                self.db.execute("DELETE FROM dead_letter WHERE transaction_id=?", (tid,))
+                n += 1
+            self.commit()
+            return n, refused
+        except Exception:
+            self.rollback()
+            raise
 
     def prune_outbox(self, older_than: float) -> None:
-        """Forget sent, rejected and dropped events. The file offset already prevents re-reads."""
+        """Forget sent and dead events. The file offset already prevents re-reads.
+
+        The dead_letter table is not pruned: it is the record an operator reads.
+        ('rejected' and 'dropped' are states written by 0.1.0.)
+        """
         self.db.execute(
-            "DELETE FROM outbox WHERE state IN ('sent','rejected','dropped') AND created < ?", (older_than,)
+            "DELETE FROM outbox WHERE state IN ('sent','dead','rejected','dropped') AND created < ?", (older_than,)
         )
 
     def iter_bodies(self, states: Iterable[str]) -> List[str]:

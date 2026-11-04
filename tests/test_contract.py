@@ -118,9 +118,14 @@ def test_fresh_state_replay_is_deduplicated_by_revenium_idempotency(tmp_path, re
 
 def test_retry_after_503_sends_the_same_key_and_body(tmp_path, revenium):
     revenium.fail_next = 1
+    now = [1000.0]
     lines = [S.line(S.agent("a" * 16, ""), S.tool("b" * 16, "a" * 16, "lookup"))]
-    bridge, _ = run_lines(lines, tmp_path, sender=http_sender(revenium))
+    src = tmp_path / "in.jsonl"
+    src.write_bytes(b"".join(lines))
+    bridge = Bridge(Store(str(tmp_path / "state.db")), http_sender(revenium), clock=lambda: now[0])
+    bridge.process_file(str(src)); bridge.flush()
     assert len(revenium.stored) == 0 and bridge.store.counts().get("ready") == 1
+    now[0] += 2  # past the first backoff
     bridge.flush()
     first, second = revenium.requests
     assert first["body"] == second["body"]
@@ -298,9 +303,9 @@ def test_bad_lines_and_a_dead_endpoint_never_raise(tmp_path):
     assert bridge.store.offset() == (tmp_path / "in.jsonl").stat().st_size
 
 
-@pytest.mark.parametrize("status,code,state", [(401, "", "ready"), (422, "", "rejected"),
+@pytest.mark.parametrize("status,code,state", [(401, "", "ready"), (422, "", "dead_letter"),
                                                (409, "idempotency_key_mismatch", "sent"),
-                                               (302, "", "ready"), (400, "", "rejected"),
+                                               (302, "", "ready"), (400, "", "dead_letter"),
                                                (409, "idempotency_key_in_progress", "ready"),
                                                (429, "", "ready"), (500, "", "ready")])
 def test_response_classification(status, code, state, tmp_path):

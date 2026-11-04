@@ -85,6 +85,8 @@ class FakeRevenium:
         self.stored: Dict[str, str] = {}
         self.requests: List[dict] = []
         self.fail_next = 0  # answer this many requests with 503 first
+        self.fail_keys: Dict[str, int] = {}  # key -> this many 503s for that key (-1: forever)
+        self.reject_keys: Dict[str, int] = {}  # key -> answer every request for it with this 4xx
         self.lock = threading.Lock()
         outer = self
 
@@ -99,6 +101,12 @@ class FakeRevenium:
                     outer.requests.append({"path": self.path, "headers": {k.lower(): v for k, v in self.headers.items()}, "body": body})
                     if outer.fail_next:
                         outer.fail_next -= 1
+                        status, resp = 503, {"error": {"code": "unavailable"}}
+                    elif key in outer.reject_keys:
+                        status, resp = outer.reject_keys[key], {"error": {"code": "invalid_request"}}
+                    elif outer.fail_keys.get(key):
+                        if outer.fail_keys[key] > 0:
+                            outer.fail_keys[key] -= 1
                         status, resp = 503, {"error": {"code": "unavailable"}}
                     elif key in outer.stored and outer.stored[key] != body:
                         status, resp = 409, {"error": {"code": "idempotency_key_mismatch"}}

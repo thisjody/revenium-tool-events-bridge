@@ -12,6 +12,12 @@ Then the outbox is flushed. A crash at any point replays at most one line and
 re-sends at most the events not yet marked sent, under the same
 ``Idempotency-Key`` and the same body.
 
+One event can't hold up the rest. A rejected event (a 4xx resending can't fix)
+goes to the dead-letter table. A transiently failing one (5xx, timeout, 408,
+429, key in progress) is rescheduled with its own backoff and the flush moves on
+to the next event; only a run of consecutive transient failures, a 429 or an
+endpoint-wide refusal (3xx, 401/403/404) pauses sending.
+
 The bridge fails open: a bad line is skipped, a send failure leaves the event
 in the outbox, and nothing here raises into the process that produced the spans.
 """
@@ -28,7 +34,7 @@ from typing import Callable, Optional, Protocol, Tuple
 from .events import build_event, encode, is_tool_run
 from .otlp import Span, iter_spans
 from .sender import HALT, REJECTED, RETRY, SENT, SendResult
-from .store import Store
+from .store import OUTBOX_FULL, REJECTED_BY_REVENIUM, Store
 
 log = logging.getLogger("revenium_tool_events")
 
@@ -45,9 +51,25 @@ class Config:
     max_wait_seconds: float = 900.0
     # Span skeletons older than this are forgotten.
     span_ttl_seconds: float = 86400.0
-    # Ready events kept while Revenium is unreachable; the oldest go first.
+    # Ready events kept while Revenium is unreachable; beyond this the oldest
+    # are dead-lettered (reason "outbox_full").
     max_outbox: int = 100_000
     flush_batch: int = 500
+    # Per-event retry backoff after a transient failure: base * 2**attempts,
+    # capped. Each event keeps its own schedule, so one failing event never
+    # delays the others.
+    retry_base_seconds: float = 1.0
+    retry_max_seconds: float = 300.0
+    # A transiently failing event is dead-lettered (reason
+    # "retry_window_expired") once it is this old: Revenium deduplicates a
+    # resend under the same Idempotency-Key for 24 hours, so retrying past
+    # that could store a second event if an earlier attempt landed unseen.
+    retry_window_seconds: float = 86400.0
+    # This many transient failures in a row looks like an outage, not a bad
+    # event: stop this flush and let the caller back off.
+    outage_after_failures: int = 5
+    # Dead-letter rows kept; beyond this the oldest are forgotten (logged).
+    max_dead_letter: int = 100_000
     # Longer input lines are skipped (a collector export is far smaller).
     max_line_bytes: int = 64 * 1024 * 1024
 
@@ -113,8 +135,20 @@ class Bridge:
             a.get("revenium.product.name") or r.get("revenium.product.name"),
         )
 
-    def _release_pending(self, now: float, final: bool = False) -> None:
-        for tool, first_seen in list(self.store.pending()):
+    def _release_pending(self, now: float, final: bool = False, trace_ids=None, expired_only: bool = False) -> None:
+        """Queue every pending tool span whose agent is now known, or whose wait is over.
+
+        ``trace_ids`` limits the scan to the traces that just got new spans,
+        the only ones whose attribution can have changed; ``expired_only``
+        limits it to spans whose wait is over. ``final`` releases everything.
+        """
+        if final:
+            candidates = self.store.pending()
+        elif expired_only:
+            candidates = self.store.pending(seen_before=now - self.config.max_wait_seconds)
+        else:
+            candidates = self.store.pending(trace_ids=trace_ids or ())
+        for tool, first_seen in candidates:
             resolved = self._resolve(tool)
             if resolved is _WAIT:
                 if not final and now - first_seen < self.config.max_wait_seconds:
@@ -152,7 +186,7 @@ class Bridge:
                 self.store.add_span(span, now)
                 if is_tool_run(span):
                     self.store.add_pending(span, now)
-            self._release_pending(now)
+            self._release_pending(now, trace_ids={s.trace_id for s in spans})
             self.store.set_offset(end_offset)
             self.store.commit()
         except Exception:
@@ -164,16 +198,22 @@ class Bridge:
         now = self.clock()
         self.store.begin()
         try:
-            self._release_pending(now)
+            self._release_pending(now, expired_only=True)
             self.store.prune_spans(now - self.config.span_ttl_seconds)
             self.store.prune_outbox(now - self.config.span_ttl_seconds)
-            dropped = self.store.trim_outbox(self.config.max_outbox)
+            expired = self.store.expire_retries(now - self.config.retry_window_seconds, now)
+            dropped = self.store.trim_outbox(self.config.max_outbox, now)
+            forgotten = self.store.trim_dead_letter(self.config.max_dead_letter)
             self.store.commit()
         except Exception:
             self.store.rollback()
             raise
+        if expired:
+            log.error("%d tool events still failing after the retry window; dead-lettered", expired)
         if dropped:
-            log.warning("outbox full: dropped %d oldest unsent tool events", dropped)
+            log.error("outbox full: dead-lettered the %d oldest unsent tool events (%s)", dropped, OUTBOX_FULL)
+        if forgotten:
+            log.error("dead-letter table full: forgot the %d oldest entries", forgotten)
 
     def drain(self) -> None:
         """Release every pending tool span now (used at shutdown of a one-shot run)."""
@@ -186,32 +226,67 @@ class Bridge:
             raise
 
     # -- send -------------------------------------------------------------
+    def _retry_delay(self, attempts: int) -> float:
+        # Never zero: a retry due "now" would be picked again in the same flush.
+        delay = min(self.config.retry_max_seconds, self.config.retry_base_seconds * (2 ** min(attempts, 30)))
+        return max(delay, 0.001)
+
     def flush(self) -> dict:
-        """Send ready events. Never raises; returns counts by outcome."""
-        counts = {SENT: 0, RETRY: 0, REJECTED: 0, HALT: 0}
+        """Send the events that are due. Never raises.
+
+        Returns counts by outcome, plus ``paused`` (1 when sending stopped
+        early because Revenium looks unavailable or refused the key, so the
+        caller should back off; 0 otherwise).
+
+        Delivery order doesn't matter. Each tool event stands alone: it carries
+        its own transactionId, timestamp, agent and trace, and no event
+        refers to another, so Revenium's result is the same in any order. That
+        is what lets a failing event step aside while the ones behind it go out.
+        """
+        counts = {SENT: 0, RETRY: 0, REJECTED: 0, HALT: 0, "paused": 0}
         if self.sender is None:
             return counts
+        now = self.clock()
+        streak = 0
         while True:
-            batch = self.store.ready(self.config.flush_batch)
+            batch = self.store.ready(self.config.flush_batch, now)
             if not batch:
                 return counts
-            for tid, body in batch:
+            for tid, body, attempts in batch:
                 try:
                     result = self.sender.send(tid, body)
                 except Exception as e:  # a custom sender misbehaving: fail open
                     log.warning("tool event %s: sender raised %s", tid, type(e).__name__)
                     result = SendResult(RETRY)
+                if result.outcome not in (SENT, RETRY, REJECTED, HALT):  # a custom sender's own value
+                    log.warning("tool event %s: unknown send outcome; retrying", tid)
+                    result = SendResult(RETRY, result.status, result.code)
                 counts[result.outcome] += 1
                 if result.outcome == SENT:
-                    self.store.mark(tid, "sent")
+                    self.store.mark_sent(tid, result.status)
+                    streak = 0
                 elif result.outcome == REJECTED:
-                    log.error("tool event %s rejected: HTTP %s %s", tid, result.status, result.code)
-                    self.store.mark(tid, "rejected")
-                else:
+                    # Resending the same body can't succeed. Set it aside for an operator.
+                    log.error("tool event %s dead-lettered: HTTP %s %s", tid, result.status, result.code)
+                    self.store.dead_letter(tid, result.status, result.code, REJECTED_BY_REVENIUM, self.clock())
+                    streak = 0
+                elif result.outcome == HALT:
+                    # The endpoint or the key is wrong for every event, not this one: hold them all.
                     self.store.bump_attempt(tid)
-                    if result.outcome == HALT:
-                        log.error("Revenium refused the API key (HTTP %s); holding the outbox", result.status)
+                    log.error("Revenium refused the request (HTTP %s); holding the outbox", result.status)
+                    counts["paused"] = 1
                     return counts
+                else:
+                    # Transient: this event waits its own backoff, under the same key and body,
+                    # and the flush moves on to the next one.
+                    delay = self._retry_delay(attempts)
+                    self.store.schedule_retry(tid, now + delay, result.status, result.code)
+                    log.warning("tool event %s: HTTP %s %s; retrying in %.0fs",
+                                tid, result.status or "-", result.code, delay)
+                    streak += 1
+                    if result.status == 429 or streak >= self.config.outage_after_failures:
+                        counts["paused"] = 1
+                        return counts
 
     # -- file tailing -------------------------------------------------------
     # The input is followed through an open handle, like ``tail -F``. When the
@@ -306,7 +381,12 @@ class Bridge:
         self.store.close()
 
     def run(self, path: str, poll_seconds: float = 1.0, stop: Callable[[], bool] = lambda: False) -> None:
-        """Follow ``path`` until ``stop()``. Sends back off (to 5 minutes) while Revenium refuses them."""
+        """Follow ``path`` until ``stop()``.
+
+        Sending backs off (to 5 minutes) only while Revenium looks unavailable
+        or refuses the key. A single failing event is retried on its own
+        schedule and doesn't slow the rest.
+        """
         backoff, next_send = poll_seconds, 0.0
         while not stop():
             try:
@@ -314,7 +394,7 @@ class Bridge:
                 self.tick()
                 if time.monotonic() >= next_send:
                     counts = self.flush()
-                    if counts[RETRY] or counts[HALT]:
+                    if counts["paused"]:
                         next_send = time.monotonic() + backoff
                         backoff = min(backoff * 2, 300.0)
                     else:

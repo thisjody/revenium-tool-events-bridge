@@ -1,4 +1,4 @@
-"""Command line: ``revenium-tool-events tail|once``.
+"""Command line: ``revenium-tool-events tail|once|status|dead-letter``.
 
 Reads the API key from REVENIUM_METERING_API_KEY and the address from
 REVENIUM_METERING_BASE_URL (default https://api.revenium.ai), the same
@@ -13,26 +13,67 @@ import logging
 import os
 import signal
 import sys
+import time
 
 from .bridge import Bridge, Config
 from .sender import HttpSender, tool_events_url
 from .store import Store
 
 
+def _status(args) -> int:
+    if not os.path.exists(args.state):
+        print(f"no state file at {args.state}", file=sys.stderr)
+        return 2
+    store = Store(args.state)
+    try:
+        if args.mode == "status":
+            print(json.dumps(store.counts(), sort_keys=True))
+            return 0
+        if args.requeue or args.requeue_all:
+            n, refused = store.requeue(None if args.requeue_all else args.requeue, time.time(), force=args.force)
+            for tid in refused:
+                print(f"refused {tid}: an earlier attempt may have landed and Revenium's 24-hour "
+                      "idempotency window has passed, so a resend could bill it twice (--force to send anyway)",
+                      file=sys.stderr)
+            print(json.dumps({"requeued": n, "refused": len(refused)}))
+            return 0
+        for row in store.dead_letters(args.limit):
+            print(json.dumps(row, sort_keys=True))
+        return 0
+    finally:
+        store.close()
+
+
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(prog="revenium-tool-events")
-    p.add_argument(
-        "mode", choices=["tail", "once"],
-        help="tail: follow the file; once: read it, send everything (tool spans whose agent span "
-             "is missing go unattributed), exit",
+    sub = p.add_subparsers(dest="mode", required=True)
+    for mode, help_ in (
+        ("tail", "follow the file"),
+        ("once", "read the file, send everything (tool spans whose agent span is missing go unattributed), exit"),
+    ):
+        sp = sub.add_parser(mode, help=help_)
+        sp.add_argument("--input", required=True, help="OTel Collector file exporter output (OTLP/JSON lines)")
+        sp.add_argument("--state", required=True, help="SQLite state file")
+        sp.add_argument("--dry-run", action="store_true", help="print events instead of sending them")
+        sp.add_argument("--max-wait-seconds", type=float, default=900.0)
+        sp.add_argument("--poll-seconds", type=float, default=1.0)
+    sp = sub.add_parser("status", help="print outbox, pending and dead-letter counts as JSON")
+    sp.add_argument("--state", required=True)
+    sp = sub.add_parser(
+        "dead-letter",
+        help="list dead-lettered events (key, HTTP status, error code, reason; no event content), "
+             "or put them back in the outbox",
     )
-    p.add_argument("--input", required=True, help="OTel Collector file exporter output (OTLP/JSON lines)")
-    p.add_argument("--state", required=True, help="SQLite state file")
-    p.add_argument("--dry-run", action="store_true", help="print events instead of sending them")
-    p.add_argument("--max-wait-seconds", type=float, default=900.0)
-    p.add_argument("--poll-seconds", type=float, default=1.0)
+    sp.add_argument("--state", required=True)
+    sp.add_argument("--limit", type=int, default=100)
+    sp.add_argument("--requeue", nargs="+", metavar="TRANSACTION_ID", help="send these again, same key and body")
+    sp.add_argument("--requeue-all", action="store_true", help="send every dead-lettered event again")
+    sp.add_argument("--force", action="store_true",
+                    help="requeue even events that may already be stored and are past the 24-hour idempotency window")
     args = p.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    if args.mode in ("status", "dead-letter"):
+        return _status(args)
 
     sender = None
     if not args.dry_run:
