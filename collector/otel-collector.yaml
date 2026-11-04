@@ -5,19 +5,29 @@
 # v0.139.0. Set REVENIUM_METERING_API_KEY in the collector's environment.
 #
 # What it does, on every span before it leaves the collector:
-#   * strips content: prompts, completions, system instructions, tool
-#     definitions, tool arguments and tool results, ADK's gcp.vertex.agent.*
-#     payload attributes, every span event except "exception" (gen_ai.*.message
-#     events carry content), the message and stack trace of every exception
-#     event (its exception.type, a class name, stays), the span status
-#     message, and a revenium.api_key resource attribute if a producer set one;
+#   * keeps only an allow-list of attributes: the GenAI identifiers, model,
+#     provider, token usage and finish reasons Revenium reads, Revenium's own
+#     revenium.* attribution, and error.type. Everything else is removed, so
+#     prompts, completions, tool arguments and results, ADK's
+#     gcp.vertex.agent.* payloads, and any other framework's content
+#     attributes never leave the collector. Resources keep service.*,
+#     deployment.*, telemetry.*, host.name and revenium.*, minus
+#     revenium.api_key;
+#   * keeps "exception" span events and, on them, only exception.type (a
+#     class name); every other span event goes (gen_ai.*.message events carry
+#     content), and the span status message is blanked;
 #   * maps gen_ai.agent.name to revenium.agent.name (Revenium's agent field)
 #     where a span carries it and doesn't already name a Revenium agent.
+# The strip processor runs with error_mode: propagate, so a statement that
+# fails drops the batch rather than letting it through unstripped.
 #
-# Revenium's OTLP ingest meters model spans and skips execute_tool,
-# invoke_agent and create_agent by design. The second pipeline writes the same
-# stripped spans to a file that `revenium-tool-events tail` reads, so tool runs
-# are metered as tool events, attributed to their invoking agent.
+# Span names are not rewritten; keep content out of your span names.
+#
+# Both pipelines send every span. Revenium's OTLP ingest meters the model
+# spans and skips execute_tool, invoke_agent and create_agent by design; the
+# second pipeline writes the same stripped spans to a file that
+# `revenium-tool-events tail` reads, so tool runs are metered as tool events,
+# attributed to their invoking agent.
 
 receivers:
   otlp:
@@ -29,25 +39,20 @@ receivers:
 
 processors:
   transform/strip_content:
-    error_mode: ignore
+    error_mode: propagate
     trace_statements:
       - context: resource
         statements:
+          - keep_matching_keys(attributes, "^(service\\..+|deployment\\..+|telemetry\\..+|host\\.name|revenium\\..+)$")
           - delete_key(attributes, "revenium.api_key")
       - context: span
         statements:
-          - delete_matching_keys(attributes, "^gen_ai\\.(input|output)\\.messages$")
-          - delete_matching_keys(attributes, "^gen_ai\\.(system_instructions|tool\\.definitions|tool\\.description)$")
-          - delete_matching_keys(attributes, "^gen_ai\\.tool\\.call\\.(arguments|result)$")
-          - delete_matching_keys(attributes, "^gen_ai\\.(prompt|completion)(\\..*)?$")
-          - delete_matching_keys(attributes, "^gcp\\.vertex\\.agent\\.(llm_request|llm_response|tool_call_args|tool_response|data)$")
-          - delete_matching_keys(attributes, "^(input|output)\\.value$")
-          - delete_matching_keys(attributes, "^llm\\.(input|output)_messages\\..*$")
+          - keep_matching_keys(attributes, "^(gen_ai\\.(operation\\.name|provider\\.name|system|request\\.model|response\\.model|response\\.id|response\\.finish_reasons|usage\\..+|agent\\.(name|id)|tool\\.(name|type|call\\.id)|conversation\\.id)|revenium\\..+|error\\.type|server\\.(address|port))$")
           - delete_key(attributes, "revenium.api_key")
           - set(status.message, "")
       - context: spanevent
         statements:
-          - delete_matching_keys(attributes, "^exception\\.(message|stacktrace|escaped)$")
+          - keep_keys(attributes, ["exception.type"])
 
   transform/agent_name:
     error_mode: ignore
@@ -57,7 +62,7 @@ processors:
           - set(attributes["revenium.agent.name"], attributes["gen_ai.agent.name"]) where attributes["gen_ai.agent.name"] != nil and attributes["revenium.agent.name"] == nil
 
   # Span events other than "exception" go: they carry message content.
-  # Exception events stay, stripped above to their exception.type.
+  # Exception events stay, stripped above to exception.type alone.
   filter/drop_span_events:
     error_mode: ignore
     traces:
