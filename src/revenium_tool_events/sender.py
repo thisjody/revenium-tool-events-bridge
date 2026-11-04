@@ -80,16 +80,38 @@ def _retry_after(headers) -> float:
     return min(max(value, 0.0), MAX_RETRY_AFTER) if value == value else 0.0
 
 
+_CODE = re.compile(r"[A-Za-z0-9_.-]{1,64}")
+
+
 def _error_code(raw: bytes) -> str:
-    """Revenium's machine-readable error code, if the body has one. Nothing else is kept."""
+    """Revenium's machine-readable error code, if the body has one. Nothing else is kept.
+
+    Idempotency and rate-limit errors carry ``error.code``. Field validation
+    errors don't: live, a 400 looks like ``{"status": 400, "error": "Bad
+    Request", "message": ..., "details": {"agenticJobId": "<sentence>"}}`` or
+    ``"details": {"Missing required parameter": "timestamp"}``. For those the
+    code names the field (``invalid.agenticJobId``, ``missing.timestamp``),
+    so a dead-letter row says what was wrong. Only an identifier-shaped field
+    name is kept, never the server's message.
+    """
     try:
         body = json.loads(raw.decode("utf-8", "replace"))
     except ValueError:
         return ""
-    err = body.get("error") if isinstance(body, dict) else None
+    if not isinstance(body, dict):
+        return ""
+    err = body.get("error")
     if isinstance(err, dict) and isinstance(err.get("code"), str):
         code = err["code"][:64]
-        return code if re.fullmatch(r"[A-Za-z0-9_.-]+", code) else ""
+        return code if _CODE.fullmatch(code) else ""
+    details = body.get("details")
+    if isinstance(details, dict):
+        for key, value in details.items():
+            if isinstance(key, str) and _CODE.fullmatch(key):
+                return ("invalid." + key)[:64]
+            if (isinstance(key, str) and key.lower().startswith("missing")
+                    and isinstance(value, str) and _CODE.fullmatch(value)):
+                return ("missing." + value)[:64]
     return ""
 
 

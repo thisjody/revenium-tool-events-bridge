@@ -4,7 +4,7 @@ Meter agent tool runs in Revenium from the OpenTelemetry spans your agent framew
 
 Revenium's OTLP endpoint meters model calls. It skips `execute_tool`, `invoke_agent` and `create_agent` spans on purpose, because they are not LLM calls ([OTLP Integration](https://docs.revenium.io/integrations/otlp-integration)). That leaves tool runs unmetered for anyone whose only instrumentation is OTel. This bridge fills that gap. It reads `execute_tool` spans and posts one event per tool run to Revenium's tool events API (`POST /meter/v2/tool/events`), attributed to the agent that ran the tool.
 
-**Status:** schema-valid; server-side acceptance untested. Every event validates against Revenium's published `ToolEventMetadataResource` schema, closed to unknown fields, and against the payload Revenium's own Python SDK sends. No event has been sent to a live Revenium account.
+**Status:** accepted by Revenium's live API (2026-11-04). Every event from the ADK and Strands fixtures was accepted, a replay with lost state was deduplicated, and the read-back matches on tool, success and count. See [Verified live](#verified-live) for exactly what was and wasn't confirmed. Every event also validates against Revenium's published `ToolEventMetadataResource` schema, closed to unknown fields, and against the payload Revenium's own Python SDK sends.
 
 ## Lineage
 
@@ -56,7 +56,7 @@ Revenium registers every `toolId` it hasn't seen as a new tool priced at $0 (BAC
 
 ### Agentic jobs must exist first
 
-Revenium creates a job for any `agenticJobId` it hasn't seen. Its name and type stay empty, and the job's real create later gets a 409 and can't set them. hermes-revenium learned this and only links to a job it has already created. This bridge doesn't create jobs. Set `revenium.job.id` only on spans whose job your code has already created with Revenium's jobs API. Otherwise leave it unset and the tool events go without a job.
+hermes-revenium learned that Revenium creates a job for any `agenticJobId` it hasn't seen, with an empty name and type that the job's real create later can't set (it gets a 409). That was through completions. For tool events, the live run saw the opposite: a tool event naming an unseen job was accepted (201) and no job was created (`GET /v2/api/jobs/{id}` still answered 404 three minutes later). Either way, the event doesn't land on a job that doesn't exist. This bridge doesn't create jobs. Set `revenium.job.id` only on spans whose job your code has already created with Revenium's jobs API. Otherwise leave it unset and the tool events go without a job.
 
 ### What it never sends
 
@@ -90,7 +90,7 @@ An event also goes to the dead-letter table when:
 - the outbox holds more than 100,000 unsent events (reason `outbox_full`, oldest first);
 - it fails the local check before sending (reason `invalid`) or its `toolId` looks per-call (reason `dynamic_tool_id`). Neither was ever sent.
 
-Dead-letter rows keep the event body, which carries no content (see below), so they can be sent again. Logs and the CLI show only the event key, status, code, reason and attempt count. The table is capped at 100,000 rows, oldest forgotten first, with a log line.
+Revenium's validation errors carry no `error.code`, so for a 400 the recorded code names the field it refused, `invalid.<field>` or `missing.<field>` (for example `invalid.agenticJobId`, `missing.timestamp`), never the server's message. Dead-letter rows keep the event body, which carries no content (see below), so they can be sent again. Logs and the CLI show only the event key, status, code, reason and attempt count. The table is capped at 100,000 rows, oldest forgotten first, with a log line.
 
 ```bash
 revenium-tool-events status --state state.db        # {"dead_letter": 1, "pending": 0, "ready": 2, "retrying": 1, "sent": 40}
@@ -112,7 +112,7 @@ The bridge sends no model calls, so it never double-counts completions an SDK or
 
 ## What it does not do
 
-- It has not been run against a live Revenium account. Whether Revenium accepts the events is untested.
+- It can't confirm what Revenium stored. A `201` means accepted; check the Revenium side for the result.
 - It doesn't register tools. Register each `toolId` in Revenium's Tool Registry to price it.
 - It doesn't create agentic jobs or report outcomes (see [Agentic jobs must exist first](#agentic-jobs-must-exist-first)).
 - It reads OTLP/JSON lines from a file. It is not an OTLP receiver or a collector component.
@@ -145,6 +145,23 @@ The strip runs with `error_mode: propagate`, so a failure drops the batch instea
 
 Sending: the base URL must be `https` (plain `http` only to a loopback host), may not contain credentials, and redirects are never followed, so the API key only goes where you point it.
 
+## Verified live
+
+Run on 2026-11-04 from a GCE box against `https://api.revenium.ai`, on a free-plan team, with a metering key (`rev_mk_`) for sending and a read-only key (`rev_rk_`) for reading back. The read-back used the platform API (`GET /profitstream/v2/api/sources/metrics/tool/events`, `/v2/api/tools`) and the analytics API (`/api/v2/analytics/top-tools-by-call-count`, `tool-success-rate`, `tool-latency`, `filter-options/*`).
+
+**Confirmed:**
+- **Acceptance.** All 11 events from the committed fixtures (7 ADK, 4 Strands) answered `201` with a signed `metered-event` (`id`, `signature`). The bridge marked all 11 sent, with no retries or dead letters.
+- **Idempotency.** The same fixtures replayed with a fresh state file returned the original responses byte for byte, with the same `id`, `signature` and `created`. The raw, unstripped fixtures were replayed through the CLI with a fresh state file and also came back `201`, because they build the same bodies. Analytics counts each fixture tool once after all three runs.
+- **`409 idempotency_key_mismatch`.** The same key with a different body gets this, with `error.code` as documented. The original event is the one kept, so counting the 409 as delivered is right.
+- **Count, tool and outcome.** Analytics shows one call per fixture tool. `tool-success-rate` is 0% for the two failing tools (`search_hotels`, `charge_card`) and 100% for the rest. `tool-latency` matches the sent `durationMs`. Revenium leaves tools with `durationMs: 0` out of the latency figure.
+- **Tool Registry.** Exactly one `CUSTOM` tool per `toolId` was auto-registered, priced at nothing (`pricing: null`), with no per-call rows.
+- **No content.** Strings planted in the raw fixtures (an API key, a tool argument, an exception message) appear in no request body and in no response. Line items carry only tool, operation, charge, product, team and timestamps.
+- **Rejections.** An unknown API key gets `403` (the bridge holds the outbox). A bad `agenticJobId`, a missing `timestamp` and malformed JSON get `400` (the bridge dead-letters them). The bridge's local check validates every body against the published schema before sending, so unknown fields and malformed timestamps never leave it.
+
+**Sent but not verified on the server side:** `agent`, `traceId`, `agenticJobId`, `errorMessage` and `usageMetadata`. The read endpoints used here don't return them for tool events. One usage note: a job id on a tool event does not create the job, so create the job first if you want tool events attached to it.
+
+**Not exercised live:** `429`, `5xx`, timeouts and `409 idempotency_key_in_progress` (the fake Revenium in the tests covers those), `tail` mode, file rotation, and any volume beyond a few dozen events.
+
 ## Tests
 
 The tests run on real spans. `fixtures/adk` and `fixtures/strands` hold JSONL captured through the recipe collector from Google ADK 2.13.0 and Strands Agents 1.63.0, driven by stub models, so no API key is needed. `fixtures/generate/` regenerates them. Each fixture has `raw.jsonl` (what the app emitted, planted secrets included) and `recipe.jsonl` (after the recipe). The runs include:
@@ -170,6 +187,7 @@ What the tests check:
 - rejection of unknown operations and agent spans;
 - no tokens or cost on a tool whose child is an LLM call;
 - the exception class only on failure;
+- Revenium's live responses, recorded 2026-11-04, classified as the bridge expects (`tests/test_live_responses.py`);
 - Revenium's own rules for tool events (`tests/test_revenium_rules.py`): a UUIDv5 `transactionId` that is the `Idempotency-Key`, per-call `toolId`s held back, `agenticJobId` only when valid, an explicit `success`, `toolCallId` in `usageMetadata`, sends under 100 per second, a pause after sustained 4xx, `Retry-After` honoured, invalid bodies never sent, `--skip-tool`, the off switch, and the end-time `timestamp` the SDKs use.
 
 ## License
