@@ -70,6 +70,21 @@ class Store:
     def set_offset(self, offset: int) -> None:
         self.db.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('offset', ?)", (str(offset),))
 
+    def file_id(self) -> str:
+        row = self.db.execute("SELECT value FROM meta WHERE key='file_id'").fetchone()
+        return row[0] if row else ""
+
+    def set_position(self, file_id: str, offset: int) -> None:
+        """Switch to a new input file (rotation) at ``offset``, in one transaction."""
+        self.begin()
+        try:
+            self.db.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('file_id', ?)", (file_id,))
+            self.set_offset(offset)
+            self.commit()
+        except Exception:
+            self.rollback()
+            raise
+
     # -- spans ------------------------------------------------------------
     def add_span(self, span: Span, now: float) -> None:
         a = span.attrs
@@ -149,6 +164,12 @@ class Store:
             )
             return excess
         return 0
+
+    def prune_outbox(self, older_than: float) -> None:
+        """Forget sent, rejected and dropped events. The file offset already prevents re-reads."""
+        self.db.execute(
+            "DELETE FROM outbox WHERE state IN ('sent','rejected','dropped') AND created < ?", (older_than,)
+        )
 
     def iter_bodies(self, states: Iterable[str]) -> List[str]:
         q = ",".join("?" for _ in states)

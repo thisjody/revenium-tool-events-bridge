@@ -49,10 +49,14 @@ def test_one_valid_attributed_event_per_tool_run(framework, kind, tmp_path):
 
 def test_adk_merged_tools_placeholder_is_not_billed(tmp_path):
     lines = fixture_lines("adk", "raw")
-    spans = [s for l in lines for s in iter_spans(json.loads(l))]
-    merged = [s for s in spans if s.attrs.get("gen_ai.tool.name") == "(merged tools)"]
-    assert merged  # the placeholder really is in ADK's output
-    assert not any(is_tool_run(s) for s in merged)  # skipped by rule, not only by the name check
+    raw_ids = {
+        sp["spanId"]
+        for l in lines for rs in json.loads(l)["resourceSpans"] for ss in rs["scopeSpans"] for sp in ss["spans"]
+        if {"key": "gen_ai.tool.name", "value": {"stringValue": "(merged tools)"}} in sp.get("attributes", [])
+    }
+    assert raw_ids  # the placeholder really is in ADK's output
+    merged = [s for l in lines for s in iter_spans(json.loads(l)) if s.span_id in raw_ids]
+    assert merged and not any(is_tool_run(s) for s in merged)
     _, sender = run_lines(lines, tmp_path)
     assert "(merged tools)" not in {e["toolId"] for e in sender.events()}
 
@@ -71,7 +75,7 @@ def test_split_batch_kill_check(framework, tmp_path):
             where[s.span_id] = (i, s)
     late = 0
     for i, s in where.values():
-        if s.operation != "execute_tool" or s.attrs.get("gen_ai.tool.name") == "(merged tools)":
+        if not is_tool_run(s):
             continue
         cur = s.parent_span_id
         while cur and where[cur][1].operation != "invoke_agent":

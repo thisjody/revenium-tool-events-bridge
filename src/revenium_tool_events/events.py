@@ -6,10 +6,13 @@ text. Tool arguments, tool results, prompts, exception messages and span
 status messages are not read by ``otlp.py`` at all, and nothing here could
 forward them if they were.
 
-The body is a pure function of the span, so a replay of the same span builds
-the same bytes. That is what lets the ``Idempotency-Key`` be the
-``transactionId``: Revenium answers a repeated key with a different body as a
-409 mismatch, and an identical body is replayed, not stored twice.
+The body is built only from the span, its ancestors and its resource, and
+encoded canonically, so a replay of the same spans builds the same bytes. That
+is what lets the ``Idempotency-Key`` be the ``transactionId``: Revenium replays
+an identical request instead of storing it twice. (A replay that resolves
+differently, for example one sent unattributed after a timeout and later
+replayed with its agent, gets a 409 mismatch; the bridge counts that as
+delivered, because Revenium already holds an event for that tool run.)
 """
 
 from __future__ import annotations
@@ -42,14 +45,16 @@ _NAME = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_ .:/@+-]{0,127}$")
 # completions; agent spans are read only to learn the agent's name.
 EMIT_OPERATIONS = frozenset({"execute_tool"})
 
-# Tool names that are not tool runs. ADK wraps parallel calls in a placeholder
-# "(merged tools)" execute_tool span; each call also has its own span, so
-# counting the wrapper would double-bill.
-PLACEHOLDER_TOOL_NAMES = frozenset({"(merged tools)"})
 
 
 def is_tool_run(span: Span) -> bool:
-    return span.operation in EMIT_OPERATIONS and span.attrs.get("gen_ai.tool.name") not in PLACEHOLDER_TOOL_NAMES
+    """An ``execute_tool`` span that names a real tool.
+
+    A tool name must be an identifier. That also rules out ADK's placeholder
+    "(merged tools)" span, which wraps parallel calls that each have their own
+    span: counting the wrapper would double-bill.
+    """
+    return span.operation in EMIT_OPERATIONS and tool_name(span) is not None
 
 
 def transaction_id(trace_id: str, span_id: str) -> str:

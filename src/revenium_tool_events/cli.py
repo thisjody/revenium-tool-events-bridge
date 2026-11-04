@@ -21,7 +21,11 @@ from .store import Store
 
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(prog="revenium-tool-events")
-    p.add_argument("mode", choices=["tail", "once"], help="tail: follow the file; once: read it, drain, send, exit")
+    p.add_argument(
+        "mode", choices=["tail", "once"],
+        help="tail: follow the file; once: read it, send everything (tool spans whose agent span "
+             "is missing go unattributed), exit",
+    )
     p.add_argument("--input", required=True, help="OTel Collector file exporter output (OTLP/JSON lines)")
     p.add_argument("--state", required=True, help="SQLite state file")
     p.add_argument("--dry-run", action="store_true", help="print events instead of sending them")
@@ -36,7 +40,13 @@ def main(argv=None) -> int:
         if not key:
             print("REVENIUM_METERING_API_KEY is not set (or use --dry-run)", file=sys.stderr)
             return 2
-        sender = HttpSender(key, tool_events_url(os.environ.get("REVENIUM_METERING_BASE_URL")))
+        try:
+            url = tool_events_url(os.environ.get("REVENIUM_METERING_BASE_URL"))
+        except ValueError as e:
+            print(str(e), file=sys.stderr)
+            return 2
+        logging.getLogger("revenium_tool_events").info("sending tool events to %s", url)
+        sender = HttpSender(key, url)
 
     bridge = Bridge(Store(args.state), sender, Config(max_wait_seconds=args.max_wait_seconds))
     if args.mode == "once":

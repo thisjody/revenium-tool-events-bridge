@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import re
 from dataclasses import dataclass, field
 from typing import Any, Dict, Iterator, List, Mapping, Optional
 
@@ -28,9 +29,24 @@ _KEEP = frozenset(
         "revenium.organization.name",
         "revenium.product.name",
         "revenium.job.id",
-        "service.name",
     }
 )
+
+# Values are filtered when they are read, so free text never reaches the state
+# file either. Names may contain spaces; every other kept value must look like
+# an identifier (a tool name, an id, an exception class).
+_NAME_KEYS = frozenset(
+    {"gen_ai.agent.name", "revenium.agent.name", "revenium.organization.name", "revenium.product.name"}
+)
+_IDENT = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.:/@+-]{0,127}$")
+_NAME = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_ .:/@+-]{0,127}$")
+_SPAN_NAME = re.compile(r"^(execute_tool|invoke_agent) [A-Za-z0-9_][A-Za-z0-9_.:/@+-]{0,127}")
+
+
+def _clean(key: str, value: str) -> Optional[str]:
+    value = value.strip()
+    pattern = _NAME if key in _NAME_KEYS else _IDENT
+    return value if pattern.match(value) else None
 
 STATUS_ERROR = 2  # OTLP Status.StatusCode STATUS_CODE_ERROR
 
@@ -82,8 +98,16 @@ def _attrs(items: Any) -> Dict[str, str]:
         if isinstance(value, Mapping):
             scalar = _scalar(value)
             if scalar is not None:
-                out[key] = scalar
+                cleaned = _clean(key, scalar)
+                if cleaned is not None:
+                    out[key] = cleaned
     return out
+
+
+def _span_name(raw: Any) -> str:
+    """Keep "execute_tool <name>" / "invoke_agent <name>"; any other span name is dropped."""
+    m = _SPAN_NAME.match(raw) if isinstance(raw, str) else None
+    return m.group(0) if m else ""
 
 
 def _exception_type(events: Any) -> Optional[str]:
@@ -100,7 +124,8 @@ def _exception_type(events: Any) -> Optional[str]:
         for item in ev.get("attributes") or []:
             if isinstance(item, Mapping) and item.get("key") == "exception.type":
                 value = item.get("value")
-                return _scalar(value) if isinstance(value, Mapping) else None
+                scalar = _scalar(value) if isinstance(value, Mapping) else None
+                return _clean("error.type", scalar) if scalar else None
     return None
 
 
@@ -118,11 +143,15 @@ def _hex_id(raw: Any, length: int) -> str:
     return decoded.hex() if len(decoded) * 2 == length else ""
 
 
+_MAX_NS = 4_102_444_800 * 10**9  # 2100-01-01: later times are not real span times
+
+
 def _int(raw: Any) -> int:
     try:
-        return int(raw)
-    except (TypeError, ValueError):
+        value = int(raw)
+    except (TypeError, ValueError, OverflowError):
         return 0
+    return value if 0 <= value <= _MAX_NS else 0
 
 
 def iter_spans(request: Mapping[str, Any]) -> Iterator[Span]:
@@ -130,11 +159,13 @@ def iter_spans(request: Mapping[str, Any]) -> Iterator[Span]:
     for rs in request.get("resourceSpans") or []:
         if not isinstance(rs, Mapping):
             continue
-        resource = _attrs((rs.get("resource") or {}).get("attributes"))
+        res = rs.get("resource")
+        resource = _attrs(res.get("attributes")) if isinstance(res, Mapping) else {}
         for ss in rs.get("scopeSpans") or []:
             if not isinstance(ss, Mapping):
                 continue
-            scope_name = str((ss.get("scope") or {}).get("name") or "")
+            scope = ss.get("scope")
+            scope_name = str(scope.get("name") or "") if isinstance(scope, Mapping) else ""
             for sp in ss.get("spans") or []:
                 if not isinstance(sp, Mapping):
                     continue
@@ -144,7 +175,9 @@ def iter_spans(request: Mapping[str, Any]) -> Iterator[Span]:
                     continue
                 status = sp.get("status") or {}
                 attrs = _attrs(sp.get("attributes"))
-                if "error.type" not in attrs:
+                status_code = _int(status.get("code")) if isinstance(status, Mapping) else 0
+                # A recorded exception marks a failure only on a span that failed.
+                if "error.type" not in attrs and status_code == STATUS_ERROR:
                     exc_type = _exception_type(sp.get("events"))
                     if exc_type:
                         attrs["error.type"] = exc_type
@@ -152,11 +185,11 @@ def iter_spans(request: Mapping[str, Any]) -> Iterator[Span]:
                     trace_id=trace_id,
                     span_id=span_id,
                     parent_span_id=_hex_id(sp.get("parentSpanId"), 16),
-                    name=str(sp.get("name") or ""),
+                    name=_span_name(sp.get("name")),
                     start_ns=_int(sp.get("startTimeUnixNano")),
                     end_ns=_int(sp.get("endTimeUnixNano")),
-                    status_code=_int(status.get("code")) if isinstance(status, Mapping) else 0,
-                    scope_name=scope_name,
+                    status_code=status_code,
+                    scope_name=scope_name if _IDENT.match(scope_name) else "",
                     attrs=attrs,
                     resource=resource,
                 )

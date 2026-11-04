@@ -48,6 +48,8 @@ class Config:
     # Ready events kept while Revenium is unreachable; the oldest go first.
     max_outbox: int = 100_000
     flush_batch: int = 500
+    # Longer input lines are skipped (a collector export is far smaller).
+    max_line_bytes: int = 64 * 1024 * 1024
 
 
 _WAIT = object()
@@ -68,7 +70,13 @@ class Bridge:
 
     # -- attribution ------------------------------------------------------
     def _resolve(self, tool: Span):
-        """(agent, job, org, product) for a tool span, or _WAIT if an ancestor is missing."""
+        """(agent, job, org, product) for a tool span, or _WAIT if an ancestor is missing.
+
+        Walks up to and including the nearest ``invoke_agent`` span, taking the
+        first job, organization and product found on the way. The agent is the
+        tool span's own agent name if it has one, else that ``invoke_agent``
+        span's. A span that names its agent never waits.
+        """
         a, r = tool.attrs, tool.resource
         explicit = a.get("revenium.agent.name") or a.get("gen_ai.agent.name")
         job = a.get("revenium.job.id")
@@ -76,15 +84,17 @@ class Bridge:
         product = a.get("revenium.product.name")
         agent = explicit
         cur, seen = tool.parent_span_id, set()
-        while cur and cur not in seen and agent is None:
+        while cur and cur not in seen:
             seen.add(cur)
             row = self.store.get_span(tool.trace_id, cur)
             if row is None:
+                if explicit:
+                    break
                 return _WAIT
             parent, op, p_agent, p_job, p_org, p_product = row
             job, org, product = job or p_job, org or p_org, product or p_product
             if op == "invoke_agent":
-                agent = p_agent
+                agent = agent or p_agent
                 break
             cur = parent
         return (
@@ -112,7 +122,11 @@ class Bridge:
                 log.info("tool span %s: agent span never arrived; sending unattributed", tool.span_id)
                 resolved = self._fallback(tool)
             agent, job, org, product = resolved
-            event = build_event(tool, agent=agent, job_id=job, organization=org, product=product)
+            try:
+                event = build_event(tool, agent=agent, job_id=job, organization=org, product=product)
+            except Exception as e:  # e.g. an out-of-range timestamp: drop this span, not the loop
+                log.warning("tool span %s: cannot build an event (%s); dropped", tool.span_id, type(e).__name__)
+                event = None
             if event is not None:
                 self.store.enqueue(event["transactionId"], encode(event), now)
             self.store.drop_pending(tool)
@@ -125,14 +139,19 @@ class Bridge:
         try:
             try:
                 request = json.loads(line)
-            except ValueError:
+            except (ValueError, RecursionError):
                 log.warning("skipping a line that is not JSON (offset %d)", end_offset)
                 request = None
+            spans = []
             if isinstance(request, dict):
-                for span in iter_spans(request):
-                    self.store.add_span(span, now)
-                    if is_tool_run(span):
-                        self.store.add_pending(span, now)
+                try:
+                    spans = list(iter_spans(request))
+                except Exception as e:  # malformed export: skip the line, keep going
+                    log.warning("skipping a malformed export (offset %d): %s", end_offset, type(e).__name__)
+            for span in spans:
+                self.store.add_span(span, now)
+                if is_tool_run(span):
+                    self.store.add_pending(span, now)
             self._release_pending(now)
             self.store.set_offset(end_offset)
             self.store.commit()
@@ -147,6 +166,7 @@ class Bridge:
         try:
             self._release_pending(now)
             self.store.prune_spans(now - self.config.span_ttl_seconds)
+            self.store.prune_outbox(now - self.config.span_ttl_seconds)
             dropped = self.store.trim_outbox(self.config.max_outbox)
             self.store.commit()
         except Exception:
@@ -194,40 +214,111 @@ class Bridge:
                     return counts
 
     # -- file tailing -------------------------------------------------------
-    def process_file(self, path: str) -> int:
-        """Ingest every complete line after the stored offset; returns lines read."""
-        try:
-            size = os.path.getsize(path)
-        except OSError:
-            return 0
-        offset = self.store.offset()
-        if offset > size:  # truncated or rotated
-            log.info("input shrank (size %d < offset %d); starting from 0", size, offset)
-            offset = 0
+    # The input is followed through an open handle, like ``tail -F``. When the
+    # collector rotates the file (renames it and starts a new one), the old
+    # handle is read to its end before the bridge switches to the new file, so
+    # the lines written just before rotation are not lost.
+
+    def _read_lines(self) -> int:
         lines = 0
-        with open(path, "rb") as f:
-            f.seek(offset)
-            while True:
-                line = f.readline()
-                if not line or not line.endswith(b"\n"):
-                    break  # EOF, or a line still being written
-                offset += len(line)
-                if line.strip():
-                    self.ingest_line(line, offset)
-                    lines += 1
-                else:
-                    self.store.begin()
-                    self.store.set_offset(offset)
-                    self.store.commit()
+        offset = self.store.offset()
+        self._fh.seek(offset)
+        cap = self.config.max_line_bytes
+        while True:
+            line = self._fh.readline(cap + 1)
+            if len(line) > cap:
+                skipped = self._skip_to_newline(len(line))
+                if skipped is None:
+                    break  # the oversized line isn't finished yet
+                offset += skipped
+                log.warning("skipped an input line over %d bytes", cap)
+                self.store.begin()
+                self.store.set_offset(offset)
+                self.store.commit()
+                continue
+            if not line or not line.endswith(b"\n"):
+                break  # EOF, or a line still being written
+            offset += len(line)
+            if line.strip():
+                self.ingest_line(line, offset)
+                lines += 1
+            else:
+                self.store.begin()
+                self.store.set_offset(offset)
+                self.store.commit()
         return lines
 
+    def _skip_to_newline(self, already: int) -> Optional[int]:
+        """Read past the rest of an oversized line; its full length, or None if it has no end yet."""
+        total = already
+        while True:
+            chunk = self._fh.readline(1024 * 1024)
+            if not chunk:
+                return None
+            total += len(chunk)
+            if chunk.endswith(b"\n"):
+                return total
+
+    def _open(self, path: str, fresh: bool) -> None:
+        self._fh = open(path, "rb")
+        st = os.fstat(self._fh.fileno())
+        self._file_id = f"{st.st_dev}:{st.st_ino}"
+        stored = self.store.file_id()
+        if fresh or (stored and stored != self._file_id):
+            if not fresh:
+                log.warning("input file was replaced while the bridge was stopped; starting the new file from 0")
+            self.store.set_position(self._file_id, 0)
+        elif not stored:
+            self.store.set_position(self._file_id, min(self.store.offset(), st.st_size))
+        elif self.store.offset() > st.st_size:  # truncated in place
+            log.info("input shrank below the stored offset; starting from 0")
+            self.store.set_position(self._file_id, 0)
+
+    def process_file(self, path: str) -> int:
+        """Ingest every complete line after the stored position; returns lines read."""
+        try:
+            st = os.stat(path)
+        except OSError:
+            st = None
+        if getattr(self, "_fh", None) is None:
+            if st is None:
+                return 0
+            self._open(path, fresh=False)
+        # Read what the open file holds. If the path has already moved on to a
+        # new file, the open one is complete: drain it, then switch.
+        lines = self._read_lines()
+        if st is not None and f"{st.st_dev}:{st.st_ino}" != self._file_id:
+            lines += self._read_lines()
+            self._fh.close()
+            log.info("input file rotated; following the new file")
+            self._open(path, fresh=True)
+            lines += self._read_lines()
+        elif st is not None and st.st_size < self.store.offset():
+            log.info("input truncated; starting from 0")
+            self.store.set_position(self._file_id, 0)
+            lines += self._read_lines()
+        return lines
+
+    def close(self) -> None:
+        if getattr(self, "_fh", None) is not None:
+            self._fh.close()
+            self._fh = None
+        self.store.close()
+
     def run(self, path: str, poll_seconds: float = 1.0, stop: Callable[[], bool] = lambda: False) -> None:
-        self.flush()  # anything left from before a restart
+        """Follow ``path`` until ``stop()``. Sends back off (to 5 minutes) while Revenium refuses them."""
+        backoff, next_send = poll_seconds, 0.0
         while not stop():
             try:
                 self.process_file(path)
                 self.tick()
-                self.flush()
+                if time.monotonic() >= next_send:
+                    counts = self.flush()
+                    if counts[RETRY] or counts[HALT]:
+                        next_send = time.monotonic() + backoff
+                        backoff = min(backoff * 2, 300.0)
+                    else:
+                        backoff = poll_seconds
             except Exception:
                 log.exception("bridge loop error; continuing")
             time.sleep(poll_seconds)

@@ -7,9 +7,12 @@ twice. The API key goes in ``x-api-key`` and is never logged.
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import logging
+import re
 import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 from typing import Optional
@@ -20,15 +23,35 @@ DEFAULT_BASE_URL = "https://api.revenium.ai"
 TOOL_EVENTS_PATH = "/meter/v2/tool/events"
 
 # Outcomes a send can have.
-SENT = "sent"          # stored (2xx) or already stored (idempotent replay)
+SENT = "sent"          # stored (2xx), replayed, or already held under this key (409 mismatch)
 RETRY = "retry"        # try again later: network, 408, 429, 5xx, key in progress
-REJECTED = "rejected"  # the event itself was refused: 400, 413, 422, key mismatch
-HALT = "halt"          # the account can't send (401/403/404): stop, keep the outbox
+REJECTED = "rejected"  # the event itself was refused: 400, 413, 422
+HALT = "halt"          # can't send at all (3xx, 401/403/404): stop, keep the outbox
+
+
+def _is_loopback(host: str) -> bool:
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
 
 
 def tool_events_url(base_url: Optional[str]) -> str:
-    """Compose the endpoint from a base address, the way Revenium's SDKs do."""
-    root = (base_url or DEFAULT_BASE_URL).rstrip("/")
+    """Compose the endpoint from a base address, the way Revenium's SDKs do.
+
+    The API key travels with every request, so the address must be https
+    (plain http only to a loopback host, for testing) and may not carry
+    credentials of its own.
+    """
+    root = (base_url or DEFAULT_BASE_URL).strip().rstrip("/")
+    parts = urllib.parse.urlsplit(root)
+    host = parts.hostname or ""
+    if parts.username or parts.password:
+        raise ValueError("the Revenium base URL must not contain credentials")
+    if not host or not (parts.scheme == "https" or (parts.scheme == "http" and _is_loopback(host))):
+        raise ValueError("the Revenium base URL must be https (http only to a loopback host)")
     if root.endswith(TOOL_EVENTS_PATH):
         return root
     if root.endswith("/meter"):
@@ -51,7 +74,8 @@ def _error_code(raw: bytes) -> str:
         return ""
     err = body.get("error") if isinstance(body, dict) else None
     if isinstance(err, dict) and isinstance(err.get("code"), str):
-        return err["code"][:64]
+        code = err["code"][:64]
+        return code if re.fullmatch(r"[A-Za-z0-9_.-]+", code) else ""
     return ""
 
 
@@ -59,12 +83,23 @@ def classify(status: int, code: str) -> str:
     if 200 <= status < 300:
         return SENT
     if status == 409:
-        return RETRY if code == "idempotency_key_in_progress" else REJECTED
-    if status in (401, 403, 404):
+        if code == "idempotency_key_in_progress":
+            return RETRY
+        if code == "idempotency_key_mismatch":
+            return SENT  # Revenium already holds an event under this tool run's key
+        return REJECTED
+    if 300 <= status < 400 or status in (401, 403, 404):
         return HALT
     if status in (408, 425, 429) or status >= 500:
         return RETRY
     return REJECTED
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Never follow a redirect: it would carry x-api-key to another address."""
+
+    def redirect_request(self, *args, **kwargs):
+        return None
 
 
 class HttpSender:
@@ -72,6 +107,7 @@ class HttpSender:
         self._api_key = api_key
         self.url = url
         self.timeout = timeout
+        self._opener = urllib.request.build_opener(_NoRedirect())
 
     def __repr__(self) -> str:  # never show the key
         return f"HttpSender(url={self.url!r})"
@@ -90,7 +126,7 @@ class HttpSender:
             },
         )
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+            with self._opener.open(req, timeout=self.timeout) as resp:
                 return SendResult(classify(resp.status, ""), resp.status)
         except urllib.error.HTTPError as e:
             try:
