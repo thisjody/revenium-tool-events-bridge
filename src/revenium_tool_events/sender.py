@@ -1,0 +1,103 @@
+"""POST tool events to Revenium's ``/meter/v2/tool/events``.
+
+Every send carries ``Idempotency-Key: <transactionId>`` and the same canonical
+body, so a retry after a lost response is replayed by Revenium, not stored
+twice. The API key goes in ``x-api-key`` and is never logged.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import urllib.error
+import urllib.request
+from dataclasses import dataclass
+from typing import Optional
+
+log = logging.getLogger("revenium_tool_events")
+
+DEFAULT_BASE_URL = "https://api.revenium.ai"
+TOOL_EVENTS_PATH = "/meter/v2/tool/events"
+
+# Outcomes a send can have.
+SENT = "sent"          # stored (2xx) or already stored (idempotent replay)
+RETRY = "retry"        # try again later: network, 408, 429, 5xx, key in progress
+REJECTED = "rejected"  # the event itself was refused: 400, 413, 422, key mismatch
+HALT = "halt"          # the account can't send (401/403/404): stop, keep the outbox
+
+
+def tool_events_url(base_url: Optional[str]) -> str:
+    """Compose the endpoint from a base address, the way Revenium's SDKs do."""
+    root = (base_url or DEFAULT_BASE_URL).rstrip("/")
+    if root.endswith(TOOL_EVENTS_PATH):
+        return root
+    if root.endswith("/meter"):
+        root = root[: -len("/meter")]
+    return root + TOOL_EVENTS_PATH
+
+
+@dataclass(frozen=True)
+class SendResult:
+    outcome: str
+    status: int = 0
+    code: str = ""
+
+
+def _error_code(raw: bytes) -> str:
+    """Revenium's machine-readable error code, if the body has one. Nothing else is kept."""
+    try:
+        body = json.loads(raw.decode("utf-8", "replace"))
+    except ValueError:
+        return ""
+    err = body.get("error") if isinstance(body, dict) else None
+    if isinstance(err, dict) and isinstance(err.get("code"), str):
+        return err["code"][:64]
+    return ""
+
+
+def classify(status: int, code: str) -> str:
+    if 200 <= status < 300:
+        return SENT
+    if status == 409:
+        return RETRY if code == "idempotency_key_in_progress" else REJECTED
+    if status in (401, 403, 404):
+        return HALT
+    if status in (408, 425, 429) or status >= 500:
+        return RETRY
+    return REJECTED
+
+
+class HttpSender:
+    def __init__(self, api_key: str, url: str, timeout: float = 10.0) -> None:
+        self._api_key = api_key
+        self.url = url
+        self.timeout = timeout
+
+    def __repr__(self) -> str:  # never show the key
+        return f"HttpSender(url={self.url!r})"
+
+    def send(self, transaction_id: str, body: str) -> SendResult:
+        req = urllib.request.Request(
+            self.url,
+            data=body.encode("utf-8"),
+            method="POST",
+            headers={
+                "x-api-key": self._api_key,
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+                "Idempotency-Key": transaction_id,
+                "User-Agent": "revenium-tool-events-bridge/0.1",
+            },
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                return SendResult(classify(resp.status, ""), resp.status)
+        except urllib.error.HTTPError as e:
+            try:
+                code = _error_code(e.read(4096))
+            except Exception:
+                code = ""
+            return SendResult(classify(e.code, code), e.code, code)
+        except Exception as e:  # network, TLS, timeout: fail open
+            log.warning("tool event %s: send failed (%s)", transaction_id, type(e).__name__)
+            return SendResult(RETRY)

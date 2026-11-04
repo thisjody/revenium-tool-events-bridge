@@ -1,0 +1,26 @@
+[build-system]
+requires = ["hatchling>=1.24"]
+build-backend = "hatchling.build"
+
+[project]
+name = "revenium-tool-events-bridge"
+version = "0.1.0"
+description = "Send OpenTelemetry GenAI execute_tool spans to Revenium as tool events, attributed to the invoking agent."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Jody Edmondson", email = "thisjody@gmail.com" }]
+requires-python = ">=3.10"
+dependencies = []  # stdlib only at runtime
+
+[project.optional-dependencies]
+test = ["pytest>=8", "jsonschema>=4.21"]
+
+[project.scripts]
+revenium-tool-events = "revenium_tool_events.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/revenium_tool_events"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
