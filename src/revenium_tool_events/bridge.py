@@ -61,6 +61,11 @@ class Config:
     # are dead-lettered (reason "outbox_full").
     max_outbox: int = 100_000
     flush_batch: int = 500
+    # A flush hands back after this long, even with more due, so the input is
+    # read again (a collector rotation is followed between slices, not missed
+    # behind a long backlog) and a stop (SIGTERM) is noticed. The loop starts
+    # the next slice at once.
+    flush_seconds: float = 5.0
     # Per-event retry backoff after a transient failure: base * 2**attempts,
     # capped. Each event keeps its own schedule, so one failing event never
     # delays the others.
@@ -124,6 +129,7 @@ class Bridge:
         self.config = config or Config()
         self.clock = clock
         self.pace_clock = pace_clock
+        self._carry = None  # (streak, rejected_streak) handed from one slice of a pass to the next
         self.sleep = sleep
         self._next_slot = 0.0
 
@@ -294,21 +300,24 @@ class Bridge:
             now = self._next_slot
         self._next_slot = now + 1.0 / self.config.max_rps
 
-    def flush(self) -> dict:
+    def flush(self, stop: Callable[[], bool] = lambda: False) -> dict:
         """Send the events that are due. Never raises.
 
         Returns counts by outcome, plus ``paused`` (1 when sending stopped
         early because Revenium looks unavailable, refused the key or keeps
         rejecting events, so the caller should back off; 0 otherwise),
         ``retry_after`` (the longest wait Revenium asked for, in seconds) and
-        ``invalid`` (events dead-lettered by local validation, never sent).
+        ``invalid`` (events dead-lettered by local validation, never sent) and
+        ``more`` (1 when it handed back after ``flush_seconds`` or a ``stop()``
+        with events still due, so the caller reads input and comes back).
 
         Delivery order doesn't matter. Each tool event stands alone: it carries
         its own transactionId, timestamp, agent and trace, and no event
         refers to another, so Revenium's result is the same in any order. That
         is what lets a failing event step aside while the ones behind it go out.
         """
-        counts = {SENT: 0, RETRY: 0, REJECTED: 0, HALT: 0, "paused": 0, "retry_after": 0.0, "invalid": 0}
+        counts = {SENT: 0, RETRY: 0, REJECTED: 0, HALT: 0, "paused": 0, "retry_after": 0.0, "invalid": 0,
+                  "more": 0}
         if self.sender is None:
             return counts
         now = self.clock()
@@ -316,12 +325,23 @@ class Bridge:
         expired = self.store.expire_retries(now - self.config.retry_window_seconds, now)
         if expired:
             log.error("%d tool events still failing after the retry window; dead-lettered", expired)
-        streak = rejected_streak = 0
+        # Failure streaks carry across slices of one pass: a slice cut short by its
+        # budget is not a fresh start, or slow failures (a 10 s timeout each) would
+        # never add up to the outage pause.
+        streak, rejected_streak = self._carry or (0, 0)
+        self._carry = None
+        started, handled = self.pace_clock(), 0
         while True:
             batch = self.store.ready(self.config.flush_batch, now)
             if not batch:
                 return counts
             for tid, body, attempts in batch:
+                # At least one event per slice, so a zero budget still makes progress.
+                if stop() or (handled and self.pace_clock() - started >= self.config.flush_seconds):
+                    counts["more"] = 1
+                    self._carry = (streak, rejected_streak)
+                    return counts
+                handled += 1
                 try:
                     parsed = json.loads(body)
                     why = invalid(parsed) or off_allow_list(parsed)
@@ -382,7 +402,8 @@ class Bridge:
                     # Transient: this event waits its own backoff, under the same key and body,
                     # and the flush moves on to the next one.
                     delay = max(self._retry_delay(attempts), retry_after)
-                    self.store.schedule_retry(tid, now + delay, result.status, result.code)
+                    # From now, not from when the pass started: a later slice must not find it due at once.
+                    self.store.schedule_retry(tid, self.clock() + delay, result.status, result.code)
                     log.warning("tool event %s: HTTP %s %s; retrying in %.0fs",
                                 tid, result.status or "-", result.code, delay)
                     streak += 1
@@ -510,6 +531,9 @@ class Bridge:
         if getattr(self, "_fh", None) is not None:
             self._fh.close()
             self._fh = None
+        close_sender = getattr(self.sender, "close", None)
+        if callable(close_sender):
+            close_sender()
         self.store.close()
 
     def run(self, path: str, poll_seconds: float = 1.0, stop: Callable[[], bool] = lambda: False) -> None:
@@ -526,12 +550,17 @@ class Bridge:
                 self.process_file(path)
                 self.tick()
                 if self.pace_clock() >= next_send:
-                    counts = self.flush()
+                    counts = self.flush(stop)
                     if counts["paused"]:
                         next_send = self.pace_clock() + max(backoff, counts.get("retry_after", 0.0))
                         backoff = min(backoff * 2, 300.0)
                     else:
-                        backoff = poll_seconds
+                        # A slice cut short by its budget keeps the backoff unless something got
+                        # through: slow failures must still grow it toward 300 s.
+                        if counts[SENT] or not counts["more"]:
+                            backoff = poll_seconds
+                        if counts["more"]:
+                            continue  # read input, then the next slice of the backlog, without the poll sleep
             except Exception:
                 log.exception("bridge loop error; continuing")
             self.sleep(poll_seconds)

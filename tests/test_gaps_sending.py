@@ -36,7 +36,8 @@ def _queued(tmp_path, n, sender, now=None, config=None):
 
 def test_a_clean_flush_reports_exact_counts(tmp_path):
     counts = _queued(tmp_path, 2, RecordingSender()).flush()
-    assert counts == {SENT: 2, RETRY: 0, REJECTED: 0, HALT: 0, "paused": 0, "retry_after": 0.0, "invalid": 0}
+    assert counts == {SENT: 2, RETRY: 0, REJECTED: 0, HALT: 0, "paused": 0, "retry_after": 0.0, "invalid": 0,
+                      "more": 0}
 
 
 def test_a_body_that_is_not_json_is_dead_lettered_not_raised(tmp_path):

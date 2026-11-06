@@ -53,6 +53,24 @@ def disabled() -> bool:
     return os.environ.get("REVENIUM_TOOL_EVENTS_DISABLED", "").strip().lower() in ("1", "true", "yes", "on")
 
 
+
+def flush_all(bridge, stop=lambda: False) -> dict:
+    """Flush slice after slice until nothing is due, Revenium asks to back off, or a stop.
+
+    One flush hands back after Config.flush_seconds; ``once`` must still send everything.
+    """
+    total = None
+    while True:
+        counts = bridge.flush(stop)
+        if total is None:
+            total = dict(counts)
+        else:
+            for k, v in counts.items():
+                total[k] = max(total[k], v) if k in ("retry_after", "paused") else total[k] + v
+        total["more"] = counts["more"]
+        if not counts["more"] or counts["paused"] or stop():
+            return total
+
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(prog="revenium-tool-events")
     sub = p.add_subparsers(dest="mode", required=True)
@@ -111,20 +129,36 @@ def main(argv=None) -> int:
     config = Config(max_wait_seconds=args.max_wait_seconds, max_rps=args.max_rps,
                     skip_tools=frozenset(args.skip_tool))
     bridge = Bridge(Store(args.state), sender, config)
-    if args.mode == "once":
-        bridge.process_file(args.input)
-        bridge.drain()
-        if args.dry_run:
-            for body in bridge.store.iter_bodies(["ready"]):
-                print(json.dumps(json.loads(body)))
-        else:
-            print(json.dumps(bridge.flush()))
-        return 0
-
     stopping = []
-    for sig in (signal.SIGINT, signal.SIGTERM):
-        signal.signal(sig, lambda *_: stopping.append(True))
+    previous = {}
+    # once: only SIGTERM is deferred to a clean stop; Ctrl-C still interrupts at once (the state is crash-safe).
+    for sig in ((signal.SIGTERM,) if args.mode == "once" else (signal.SIGINT, signal.SIGTERM)):
+        try:
+            previous[sig] = signal.signal(sig, lambda *_: stopping.append(True))
+        except ValueError:  # not the main thread (main() called from a thread): signals stay as they are
+            if args.mode != "once":
+                raise
+    if args.mode == "once":
+        try:
+            return _once(args, bridge, stopping)
+        finally:
+            for sig, handler in previous.items():
+                signal.signal(sig, handler)
     bridge.run(args.input, args.poll_seconds, stop=lambda: bool(stopping))
+    return 0
+
+
+def _once(args, bridge, stopping) -> int:
+    bridge.process_file(args.input)
+    bridge.drain()
+    if args.dry_run:
+        for body in bridge.store.iter_bodies(["ready"]):
+            print(json.dumps(json.loads(body)))
+    else:
+        counts = flush_all(bridge, lambda: bool(stopping))
+        print(json.dumps(counts))
+        if counts["paused"] or (stopping and counts["more"]):
+            return 1  # stopped early (Revenium unavailable or refusing, or a signal): events still due
     return 0
 
 

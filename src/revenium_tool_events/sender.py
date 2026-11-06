@@ -7,10 +7,13 @@ twice. The API key goes in ``x-api-key`` and is never logged.
 
 from __future__ import annotations
 
+import http.client
 import ipaddress
 import json
 import logging
 import re
+import socket
+import ssl
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -139,28 +142,115 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 class HttpSender:
-    def __init__(self, api_key: str, url: str, timeout: float = 10.0) -> None:
+    """POSTs over one kept-alive connection.
+
+    A new connection per POST measured badly live: ``api.revenium.ai``
+    resolves to several addresses, and when one of them stops accepting
+    connects, every POST that picked it waited the whole timeout before the
+    next address was tried (3% of POSTs, 61% of send time). So the connection
+    is reused, a connect gives up on an address after ``connect_timeout``,
+    and ``timeout`` bounds each read once connected.
+
+    When an HTTP(S) proxy is configured in the environment the old
+    per-POST urllib path is used, so a proxy keeps working.
+    """
+
+    def __init__(self, api_key: str, url: str, timeout: float = 10.0, connect_timeout: float = 3.0) -> None:
         self._api_key = api_key
         self.url = url
         self.timeout = timeout
+        self.connect_timeout = min(connect_timeout, timeout)
         self._opener = urllib.request.build_opener(_NoRedirect())
+        parts = urllib.parse.urlsplit(url)
+        self._scheme = parts.scheme
+        self._host = parts.hostname or ""
+        self._port = parts.port
+        self._path = (parts.path or "/") + ("?" + parts.query if parts.query else "")
+        proxies = urllib.request.getproxies()
+        self._use_urllib = (self._scheme not in ("http", "https") or
+                            (self._scheme in proxies and not urllib.request.proxy_bypass(self._host)))
+        self._conn: Optional[http.client.HTTPConnection] = None
 
     def __repr__(self) -> str:  # never show the key
         return f"HttpSender(url={self.url!r})"
 
+    def _headers(self, transaction_id: str) -> dict:
+        return {
+            "x-api-key": self._api_key,
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+            "Idempotency-Key": transaction_id,
+            "User-Agent": "revenium-tool-events-bridge/0.1",
+        }
+
+    def close(self) -> None:
+        if self._conn is not None:
+            try:
+                self._conn.close()
+            except Exception:
+                pass
+            self._conn = None
+
+    def _connect(self, address, timeout, source_address=None):
+        # http.client passes the read timeout here; connect with the shorter one per address.
+        sock = socket.create_connection(address, self.connect_timeout, source_address)
+        sock.settimeout(self.timeout)
+        return sock
+
+    def _new_conn(self) -> http.client.HTTPConnection:
+        if self._scheme == "https":
+            conn = http.client.HTTPSConnection(self._host, self._port, timeout=self.timeout,
+                                               context=ssl._create_default_https_context())  # as urllib does
+        else:
+            conn = http.client.HTTPConnection(self._host, self._port, timeout=self.timeout)
+        conn._create_connection = self._connect
+        return conn
+
     def send(self, transaction_id: str, body: str) -> SendResult:
-        req = urllib.request.Request(
-            self.url,
-            data=body.encode("utf-8"),
-            method="POST",
-            headers={
-                "x-api-key": self._api_key,
-                "Content-Type": "application/json",
-                "Accept": "application/json",
-                "Idempotency-Key": transaction_id,
-                "User-Agent": "revenium-tool-events-bridge/0.1",
-            },
-        )
+        if self._use_urllib:
+            return self._send_urllib(transaction_id, body)
+        data = body.encode("utf-8")
+        for attempt in (0, 1):
+            reused = self._conn is not None
+            if self._conn is None:
+                self._conn = self._new_conn()
+            try:
+                self._conn.request("POST", self._path, body=data, headers=self._headers(transaction_id))
+                resp = self._conn.getresponse()
+            except Exception as e:  # network, TLS, timeout, a kept-alive connection the server closed
+                self.close()
+                # A reused connection the server had already closed fails before any answer.
+                # Resending at once under the same Idempotency-Key is safe: Revenium replays it.
+                if reused and attempt == 0 and isinstance(e, (http.client.RemoteDisconnected,
+                                                              ConnectionResetError, BrokenPipeError,
+                                                              http.client.CannotSendRequest,
+                                                              ssl.SSLEOFError, ssl.SSLZeroReturnError)):
+                    continue
+                log.warning("tool event %s: send failed (%s)", transaction_id, type(e).__name__)
+                return SendResult(RETRY)
+            try:
+                raw = resp.read(65537)
+                if len(raw) > 65536 or resp.will_close:
+                    self.close()
+            except Exception:
+                raw = b""
+                self.close()
+            status = resp.status
+            if status < 200:
+                # An interim answer (103 Early Hints) left on a kept-alive connection would be
+                # read as the answer to the next POST. Drop the connection; the event retries.
+                self.close()
+                return SendResult(RETRY, status)
+            if 200 <= status < 300:
+                return SendResult(classify(status, ""), status)
+            self.close()  # after an error answer, start the next POST on a fresh connection
+            code = _error_code(raw[:4096])
+            return SendResult(classify(status, code), status, code, _retry_after(resp.headers))
+        return SendResult(RETRY)  # not reached
+
+    def _send_urllib(self, transaction_id: str, body: str) -> SendResult:
+        req = urllib.request.Request(self.url, data=body.encode("utf-8"), method="POST",
+                                     headers=self._headers(transaction_id))
         try:
             with self._opener.open(req, timeout=self.timeout) as resp:
                 return SendResult(classify(resp.status, ""), resp.status)
