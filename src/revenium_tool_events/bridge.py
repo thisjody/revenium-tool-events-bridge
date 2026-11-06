@@ -40,7 +40,7 @@ from typing import Callable, FrozenSet, Optional, Protocol, Tuple
 from .events import build_event, dynamic_tool_id, encode, invalid, is_tool_run, off_allow_list, tool_name
 from .otlp import Span, iter_spans
 from .sender import HALT, MAX_RETRY_AFTER, REJECTED, RETRY, SENT, SendResult
-from .store import DYNAMIC_TOOL_ID, INVALID, OUTBOX_FULL, REJECTED_BY_REVENIUM, Store
+from .store import DYNAMIC_TOOL_ID, INVALID, OUTBOX_FULL, REJECTED_BY_REVENIUM, RETRY_WINDOW_SECONDS, Store
 
 log = logging.getLogger("revenium_tool_events")
 
@@ -70,7 +70,9 @@ class Config:
     # "retry_window_expired") once it is this old: Revenium deduplicates a
     # resend under the same Idempotency-Key for 24 hours, so retrying past
     # that could store a second event if an earlier attempt landed unseen.
-    retry_window_seconds: float = 86400.0
+    # 23 hours, an hour short of Revenium's 24, so a host clock stepped back
+    # (NTP, a VM restore) or a slow last POST can't carry a resend past it.
+    retry_window_seconds: float = RETRY_WINDOW_SECONDS
     # This many transient failures in a row looks like an outage, not a bad
     # event: stop this flush and let the caller back off.
     outage_after_failures: int = 5
@@ -98,9 +100,13 @@ class Config:
     # Ancestors walked looking for the owning invoke_agent span. A tool nested
     # deeper than this under its agent is sent without one.
     max_ancestors: int = 64
+    # Keys of sent and dead-lettered events are remembered this long after they
+    # leave the outbox, so a duplicate span arriving later isn't billed again.
+    dedupe_seconds: float = 30 * 86400.0
 
 
 _WAIT = object()
+_TAIL = 64  # bytes of the last line read, kept to recognise the file at the stored offset
 
 
 class Bridge:
@@ -230,6 +236,7 @@ class Bridge:
                     log.info("execute_tool span %s names no usable tool; not sent", span.span_id)
             self._release_pending(now, trace_ids={s.trace_id for s in spans})
             self.store.set_offset(end_offset)
+            self.store.set_tail(line[-_TAIL:])
             self.store.commit()
         except Exception:
             self.store.rollback()
@@ -243,6 +250,7 @@ class Bridge:
             self._release_pending(now, expired_only=True)
             self.store.prune_spans(now - self.config.span_ttl_seconds)
             self.store.prune_outbox(now - self.config.span_ttl_seconds)
+            self.store.prune_done(now - self.config.dedupe_seconds)
             expired = self.store.expire_retries(now - self.config.retry_window_seconds, now)
             dropped = self.store.trim_outbox(self.config.max_outbox, now)
             forgotten = self.store.trim_dead_letter(self.config.max_dead_letter)
@@ -327,6 +335,12 @@ class Bridge:
                     counts["invalid"] += 1
                     continue
                 self._pace()
+                # The window was checked at the start of the flush, but pacing and slow answers
+                # can run a long flush past this event's window since then. Check it again.
+                t = self.clock()
+                if self.store.expire_one(tid, t - self.config.retry_window_seconds, t):
+                    log.error("tool event %s still failing after the retry window; dead-lettered", tid)
+                    continue
                 # Committed before the POST: if the process dies after Revenium stores the
                 # event, the retry window still covers it on restart.
                 marked = self.store.mark_attempted(tid, now)
@@ -390,13 +404,15 @@ class Bridge:
         while True:
             line = self._fh.readline(cap + 1)
             if len(line) > cap:
-                skipped = self._skip_to_newline(len(line))
+                # A line that already ends here is skipped whole; reading on would swallow the next one.
+                skipped = len(line) if line.endswith(b"\n") else self._skip_to_newline(len(line))
                 if skipped is None:
                     break  # the oversized line isn't finished yet
                 offset += skipped
                 log.warning("skipped an input line over %d bytes", cap)
                 self.store.begin()
                 self.store.set_offset(offset)
+                self.store.set_tail(b"")
                 self.store.commit()
                 continue
             if not line or not line.endswith(b"\n"):
@@ -408,6 +424,7 @@ class Bridge:
             else:
                 self.store.begin()
                 self.store.set_offset(offset)
+                self.store.set_tail(line[-_TAIL:])
                 self.store.commit()
         return lines
 
@@ -442,9 +459,25 @@ class Bridge:
             self.store.set_position(self._file_id, 0)
         elif not stored:
             self.store.set_position(self._file_id, min(self.store.offset(), st.st_size))
-        elif self.store.offset() > st.st_size:  # truncated in place
-            log.info("input shrank below the stored offset; starting from 0")
+        elif self._truncated():  # truncated in place
+            log.info("input was truncated below the stored offset; starting from 0")
             self.store.set_position(self._file_id, 0)
+
+    def _truncated(self) -> bool:
+        """The open file no longer holds what was read up to the stored offset.
+
+        Judged on the open handle. A size below the offset is a truncation; so is a
+        size at or past it whose bytes just before the offset differ from the last
+        ones read: the file was truncated and written again before this poll.
+        """
+        offset = self.store.offset()
+        if os.fstat(self._fh.fileno()).st_size < offset:
+            return True
+        tail = self.store.tail()
+        if not offset or not tail or len(tail) > offset:
+            return False
+        self._fh.seek(offset - len(tail))
+        return self._fh.read(len(tail)) != tail
 
     def process_file(self, path: str) -> int:
         """Ingest every complete line after the stored position; returns lines read."""
@@ -459,7 +492,7 @@ class Bridge:
         # Truncation is judged on the open handle before reading. Comparing a size
         # taken before the read with the offset after it would mistake an append
         # during the read for a truncation and re-read the whole file.
-        if os.fstat(self._fh.fileno()).st_size < self.store.offset():
+        if self._truncated():
             log.info("input truncated; starting from 0")
             self.store.set_position(self._file_id, 0)
         # Read what the open file holds. If the path has already moved on to a

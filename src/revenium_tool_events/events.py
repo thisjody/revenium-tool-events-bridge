@@ -112,8 +112,11 @@ def dynamic_tool_id(tool_id: str) -> bool:
 
 
 def _timestamp(ns: int) -> str:
-    dt = datetime.fromtimestamp(ns / 1e9, tz=timezone.utc)
-    return dt.strftime("%Y-%m-%dT%H:%M:%S.") + f"{dt.microsecond // 1000:03d}Z"
+    # Integer arithmetic: ns / 1e9 is a float, and datetime rounds it to the microsecond, so an
+    # end 0.5 us before a millisecond boundary was stamped with the next millisecond (or second).
+    secs, rem = divmod(ns, 1_000_000_000)
+    dt = datetime.fromtimestamp(secs, tz=timezone.utc)
+    return dt.strftime("%Y-%m-%dT%H:%M:%S.") + f"{rem // 1_000_000:03d}Z"
 
 
 def build_event(

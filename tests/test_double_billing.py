@@ -7,6 +7,7 @@ hours after storing it, the way Revenium does, so a resend is stored, and
 billed, a second time.
 """
 
+import json
 import logging
 from collections import Counter
 
@@ -203,3 +204,116 @@ def test_a_refused_key_does_not_start_the_window(tmp_path, now):
     now[0] += DAY + 3600                      # the key is fixed a day later
     bridge.tick(); bridge.flush()
     assert len(sender.sends) == 2 and bridge.store.counts().get("sent") == 1
+
+
+# -- a long flush ----------------------------------------------------------------
+def test_a_long_flush_does_not_send_past_the_window(tmp_path, now, revenium_24h):
+    """The window is checked again right before each POST, not only when the flush starts."""
+    window = Config().retry_window_seconds
+    inner = http_sender(revenium_24h)
+    posted = []
+
+    class Phases:
+        later = False
+
+        def send(self, tid, body):
+            tool = json.loads(body)["toolId"]
+            if not self.later:
+                if tool == "landed":
+                    inner.send(tid, body)          # Revenium stores it...
+                    return SendResult(RETRY, 0)    # ...the bridge sees a timeout
+                return SendResult(RETRY, 503)
+            posted.append(tool)
+            if tool == "slow":
+                now[0] += 2 * 3600                 # the flush runs long: a paced backlog, slow answers
+                return SendResult(SENT, 201)
+            return inner.send(tid, body)
+
+    sender = Phases()
+    bridge, src = _bridge(tmp_path, sender, now, Config(max_rps=0), lines=[_line(1, "slow")])
+    bridge.process_file(src); bridge.flush()                 # slow: a 503, due first
+    now[0] = 1000.5
+    with open(src, "ab") as f:
+        f.write(_line(2, "landed"))
+    bridge.process_file(src); bridge.flush()                 # landed: stored at 1000.5, the bridge saw a timeout
+    sender.later = True
+    now[0] = 1000.5 + window - 5                             # both inside the window when the flush starts
+    bridge.flush()
+    assert posted == ["slow"]
+    assert sorted(Counter(revenium_24h.billed).values()) == [1]
+    assert [r["reason"] for r in bridge.store.dead_letters()] == ["retry_window_expired"]
+
+
+# -- what may have landed ----------------------------------------------------------
+def test_a_crash_cut_attempt_then_outbox_full_keeps_the_requeue_refusal(tmp_path, now, revenium_24h):
+    inner = http_sender(revenium_24h)
+
+    class KilledAfterPost:
+        def send(self, tid, body):
+            inner.send(tid, body)
+            raise KeyboardInterrupt
+
+    bridge, src = _bridge(tmp_path, KilledAfterPost(), now)
+    bridge.process_file(src)
+    with pytest.raises(KeyboardInterrupt):
+        bridge.flush()
+    bridge.store.close()
+
+    now[0] += 60
+    restarted, _ = _bridge(tmp_path, http_sender(revenium_24h), now, Config(max_outbox=0))
+    restarted.process_file(src); restarted.tick()            # an outage backlog: outbox_full
+    (row,) = restarted.store.dead_letters()
+    assert row["reason"] == "outbox_full" and row["attempts"] == 1
+    now[0] += 3 * DAY
+    assert restarted.store.requeue(None, now[0]) == (0, [row["transactionId"]])
+    restarted.config.max_outbox = 100
+    restarted.flush()
+    assert len(revenium_24h.billed) == 1
+
+
+@pytest.mark.parametrize("status, code", [(409, "idempotency_key_in_progress"), (425, "")])
+def test_a_key_in_progress_or_too_early_keeps_the_requeue_refusal(tmp_path, now, revenium_24h, status, code):
+    inner = http_sender(revenium_24h)
+
+    class Answers:
+        n = 0
+
+        def send(self, tid, body):
+            self.n += 1
+            if self.n == 1:
+                inner.send(tid, body)
+                return SendResult(RETRY, 0)        # landed, the answer was lost
+            if self.n == 2:
+                return SendResult(RETRY, status, code)
+            return inner.send(tid, body)
+
+    bridge, src = _bridge(tmp_path, Answers(), now)
+    bridge.process_file(src); bridge.flush()
+    now[0] += 5
+    bridge.flush()
+    bridge.config.max_outbox = 0
+    bridge.tick()
+    (row,) = bridge.store.dead_letters()
+    assert (row["reason"], row["status"]) == ("outbox_full", status)
+    now[0] += 3 * DAY
+    assert bridge.store.requeue(None, now[0]) == (0, [row["transactionId"]])
+    bridge.config.max_outbox = 100
+    bridge.flush()
+    assert len(revenium_24h.billed) == 1
+
+
+def test_force_inside_the_window_keeps_the_window(tmp_path, now, revenium_24h):
+    """--force overrides the past-window refusal; it doesn't restart a window still running."""
+    bridge, src = _bridge(tmp_path, LostAnswer(http_sender(revenium_24h)), now, Config(max_outbox=0))
+    bridge.process_file(src); bridge.flush(); bridge.tick()  # stored at 1000, the bridge saw a timeout; outbox_full
+    tid = bridge.store.dead_letters()[0]["transactionId"]
+    now[0] += 3 * 3600                                       # a fresh window from here would run past Revenium's
+    assert bridge.store.requeue(None, now[0], force=True) == (1, [])   # --requeue-all --force
+    bridge.config.max_outbox = 100
+    revenium_24h.fail_keys[tid] = -1
+    bridge.flush()                                           # Revenium degraded: a 503
+    revenium_24h.fail_keys.clear()
+    now[0] = 1000.0 + DAY + 1800
+    bridge.tick(); bridge.flush()
+    assert len(revenium_24h.billed) == 1
+    assert bridge.store.dead_letters()[0]["reason"] == "retry_window_expired"

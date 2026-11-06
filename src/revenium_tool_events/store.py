@@ -13,7 +13,9 @@ Tables:
            full outbox. One row per event key with its HTTP status, error code
            and reason. The body (the event itself, content-free) is kept so
            ``revenium-tool-events dead-letter --requeue`` can send it again.
-  meta     the input file offset.
+  done     the keys of sent and dead-lettered events pruned from the outbox,
+           kept 30 days so a late duplicate span isn't queued, and billed, again.
+  meta     the input file id, offset, and the last bytes read before the offset.
 
 Everything one input line changes is written in a single transaction together
 with the new offset, so a crash replays the line or doesn't, never half of it.
@@ -52,6 +54,7 @@ CREATE TABLE IF NOT EXISTS dead_letter (
   attempts INTEGER NOT NULL, created REAL NOT NULL, dead_at REAL NOT NULL
 );
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS done (transaction_id TEXT PRIMARY KEY, created REAL NOT NULL);
 """
 
 # Columns added after 0.1.0; an older state file gets them on open.
@@ -74,6 +77,18 @@ RETRY_WINDOW_EXPIRED = "retry_window_expired"  # transient failures past the ret
 OUTBOX_FULL = "outbox_full"                  # dropped to keep the outbox bounded
 INVALID = "invalid"                          # failed local validation; never sent
 DYNAMIC_TOOL_ID = "dynamic_tool_id"          # toolId looks per-call; never sent (requeue sends it as is)
+
+# Revenium deduplicates a resend under the same Idempotency-Key for 24 hours. The bridge
+# judges that window on the host clock, so it works to 23: a host clock stepped back up
+# to an hour (NTP, a VM restore), or a slow last POST, still lands inside Revenium's 24.
+# Config.retry_window_seconds defaults to this; expiry, requeue's refusal and requeue's
+# fresh-window decision all use the same value.
+RETRY_WINDOW_SECONDS = 23 * 3600.0
+
+# Statuses after which an earlier POST may have been stored even though the bridge
+# didn't see a 2xx: no answer (0), a timeout or overload answer, a key still in
+# progress (409 on a key Revenium is still storing; any other 409 is a rejection).
+_MAYBE_LANDED = (0, 408, 409, 425, 429)
 
 
 class Store:
@@ -127,6 +142,15 @@ class Store:
     def set_offset(self, offset: int) -> None:
         self.db.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('offset', ?)", (str(offset),))
 
+    def set_tail(self, tail: bytes) -> None:
+        """The last bytes read before the offset, so a truncation the file has already regrown
+        past is still told from an append. Empty: don't check."""
+        self.db.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('tail', ?)", (tail.hex(),))
+
+    def tail(self) -> bytes:
+        row = self.db.execute("SELECT value FROM meta WHERE key='tail'").fetchone()
+        return bytes.fromhex(row[0]) if row else b""
+
     def file_id(self) -> str:
         row = self.db.execute("SELECT value FROM meta WHERE key='file_id'").fetchone()
         return row[0] if row else ""
@@ -137,6 +161,7 @@ class Store:
         try:
             self.db.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('file_id', ?)", (file_id,))
             self.set_offset(offset)
+            self.set_tail(b"")
             self.commit()
         except Exception:
             self.rollback()
@@ -211,9 +236,12 @@ class Store:
 
     # -- outbox -----------------------------------------------------------
     def enqueue(self, transaction_id: str, body: str, now: float) -> None:
+        # A key already sent or dead-lettered and pruned from the outbox is not queued again:
+        # past Revenium's 24 hours, a resend of a duplicate span would bill it twice.
         self.db.execute(
-            "INSERT OR IGNORE INTO outbox(transaction_id, body, created) VALUES (?,?,?)",
-            (transaction_id, body, now),
+            "INSERT OR IGNORE INTO outbox(transaction_id, body, created) "
+            "SELECT ?,?,? WHERE NOT EXISTS (SELECT 1 FROM done WHERE transaction_id=?)",
+            (transaction_id, body, now, transaction_id),
         )
 
     def ready(self, limit: int, now: float) -> List[Tuple[str, str, int]]:
@@ -275,7 +303,9 @@ class Store:
             self.db.execute(
                 "INSERT OR REPLACE INTO dead_letter "
                 "SELECT transaction_id, body, COALESCE(?, last_status), COALESCE(?, last_code), ?, "
-                f"attempts + ?, created, ? FROM outbox WHERE state='ready' AND ({where})",
+                # A POST cut off by a crash left next_attempt set but attempts at 0. It may have
+                # landed, so it counts as an attempt, or requeue would treat the event as never sent.
+                f"MAX(attempts + ?, next_attempt > 0), created, ? FROM outbox WHERE state='ready' AND ({where})",
                 (status, code, reason, attempted, now) + args,
             )
             n = self.db.execute(
@@ -295,6 +325,13 @@ class Store:
         return self._move_to_dead_letter(
             "next_attempt > 0 AND created < ?", (created_before,), None, None, RETRY_WINDOW_EXPIRED, now
         )
+
+    def expire_one(self, transaction_id: str, created_before: float, now: float) -> int:
+        """expire_retries for one event, checked again right before its POST: a long flush
+        can outlast an event's window after the check at its start."""
+        return self._move_to_dead_letter(
+            "transaction_id=? AND next_attempt > 0 AND created < ?", (transaction_id, created_before),
+            None, None, RETRY_WINDOW_EXPIRED, now)
 
     def trim_outbox(self, max_ready: int, now: float) -> int:
         """Dead-letter the oldest ready events beyond ``max_ready``; returns how many."""
@@ -340,15 +377,18 @@ class Store:
         ).fetchall()
         return [dict(zip(cols, r)) for r in rows]
 
-    def requeue(self, transaction_ids: Optional[Iterable[str]], now: float, window_seconds: float = 86400.0,
+    def requeue(self, transaction_ids: Optional[Iterable[str]], now: float,
+                window_seconds: float = RETRY_WINDOW_SECONDS,
                 force: bool = False) -> Tuple[int, List[str]]:
         """Put dead-lettered events back in the outbox, same key and body; all of them if ids is None.
 
         Returns (requeued, refused ids). Without ``force``, an event is refused
-        when an earlier attempt may have reached Revenium unseen (a timeout,
-        408, 429 or 5xx, or reason retry_window_expired) and it was first
-        queued more than ``window_seconds`` ago: Revenium no longer
-        deduplicates its key, so a resend could store it twice.
+        when an earlier attempt may have reached Revenium unseen (a timeout, an
+        attempt cut off by a crash, 408, 409 in progress, 425, 429 or 5xx, or
+        reason retry_window_expired) and it was first queued more than
+        ``window_seconds`` ago: Revenium may no longer deduplicate its key, so
+        a resend could store it twice. ``force`` sends those anyway; it
+        changes nothing for an event still inside its window.
         """
         self.begin()
         try:
@@ -366,16 +406,17 @@ class Store:
                 body, status, reason, attempts, created = row
                 # A 4xx rejection was refused outright, and a never-attempted event was never sent.
                 maybe_landed = reason == RETRY_WINDOW_EXPIRED or (
-                    reason != REJECTED_BY_REVENIUM and attempts > 0 and (status in (0, 408, 429) or status >= 500))
+                    reason != REJECTED_BY_REVENIUM and attempts > 0 and (status in _MAYBE_LANDED or status >= 500))
                 if maybe_landed and now - created > window_seconds and not force:
                     refused.append(tid)
                     continue
                 # An event that may already be stored keeps its history: `created` still dates
-                # Revenium's 24-hour window, next_attempt > 0 keeps it under expire_retries,
-                # and attempts and status keep the refusal above in force if it is
-                # dead-lettered again. Any other event can't have been stored (or the
-                # operator forced it), so its window starts now.
-                fresh = force or not maybe_landed
+                # its window, next_attempt > 0 keeps it under expire_retries, and attempts and
+                # status keep the refusal above in force if it is dead-lettered again, even
+                # when --force requeued it inside its window. Any other event can't have been
+                # stored, and one forced past its window is the operator's call, so its window
+                # starts now.
+                fresh = not maybe_landed or (force and now - created > window_seconds)
                 self.db.execute(
                     "INSERT OR REPLACE INTO outbox(transaction_id, body, state, attempts, created, next_attempt, "
                     "last_status, last_code) VALUES (?, ?, 'ready', ?, ?, ?, ?, '')",
@@ -390,14 +431,20 @@ class Store:
             raise
 
     def prune_outbox(self, older_than: float) -> None:
-        """Forget sent and dead events. The file offset already prevents re-reads.
+        """Forget sent and dead events, keeping their keys in ``done``. The file offset
+        already prevents re-reads; ``done`` stops a duplicate span exported later.
 
         The dead_letter table is not pruned: it is the record an operator reads.
         ('rejected' and 'dropped' are states written by 0.1.0.)
         """
-        self.db.execute(
-            "DELETE FROM outbox WHERE state IN ('sent','dead','rejected','dropped') AND created < ?", (older_than,)
-        )
+        where = "state IN ('sent','dead','rejected','dropped') AND created < ?"
+        self.db.execute(f"INSERT OR IGNORE INTO done SELECT transaction_id, created FROM outbox WHERE {where}",
+                        (older_than,))
+        self.db.execute(f"DELETE FROM outbox WHERE {where}", (older_than,))
+
+    def prune_done(self, older_than: float) -> None:
+        """Forget the keys of events pruned from the outbox (kept only to drop late duplicates)."""
+        self.db.execute("DELETE FROM done WHERE created < ?", (older_than,))
 
     def iter_bodies(self, states: Iterable[str]) -> List[str]:
         q = ",".join("?" for _ in states)

@@ -137,6 +137,20 @@ def test_a_line_over_16_mib_is_skipped(tmp_path):
     assert [e["toolId"] for e in sender.events()] == ["ok"]
 
 
+def test_a_line_just_over_the_cap_is_skipped_alone(tmp_path):
+    cap = 2000
+    filler = b'{"x": "' + b"a" * (cap - 9) + b'"}'   # cap bytes, then its newline: one byte over
+    assert len(filler) == cap
+    good = S.line(S.agent("a" * 16, ""), S.tool("b" * 16, "a" * 16, "ok"))
+    src = tmp_path / "in.jsonl"
+    src.write_bytes(filler + b"\n" + good)
+    sender = RecordingSender()
+    bridge = Bridge(Store(str(tmp_path / "s.db")), sender, Config(max_line_bytes=cap))
+    bridge.process_file(str(src)); bridge.flush()
+    assert [e["toolId"] for e in sender.events()] == ["ok"]   # the next line is read, not swallowed
+    assert bridge.store.offset() == src.stat().st_size
+
+
 def test_the_span_table_is_capped_oldest_first(tmp_path):
     now = [1000.0]
     src = tmp_path / "in.jsonl"

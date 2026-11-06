@@ -36,8 +36,9 @@ def _status(args) -> int:
         if args.requeue or args.requeue_all:
             n, refused = store.requeue(None if args.requeue_all else args.requeue, time.time(), force=args.force)
             for tid in refused:
-                print(f"refused {tid}: an earlier attempt may have landed and Revenium's 24-hour "
-                      "idempotency window has passed, so a resend could bill it twice (--force to send anyway)",
+                print(f"refused {tid}: an earlier attempt may have landed and its retry window (23 hours, "
+                      "an hour inside Revenium's 24-hour idempotency window) has passed, so a resend could "
+                      "bill it twice (--force to send anyway)",
                       file=sys.stderr)
             print(json.dumps({"requeued": n, "refused": len(refused)}))
             return 0
@@ -82,7 +83,8 @@ def main(argv=None) -> int:
     sp.add_argument("--requeue", nargs="+", metavar="TRANSACTION_ID", help="send these again, same key and body")
     sp.add_argument("--requeue-all", action="store_true", help="send every dead-lettered event again")
     sp.add_argument("--force", action="store_true",
-                    help="requeue even events that may already be stored and are past the 24-hour idempotency window")
+                    help="requeue even events that may already be stored and are past their 23-hour retry window "
+                         "(a resend may bill them twice); an event still inside its window keeps it")
     args = p.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     if args.mode in ("status", "dead-letter"):
