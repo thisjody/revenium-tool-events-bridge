@@ -111,6 +111,7 @@ class Config:
 
 
 _WAIT = object()
+HARD_CEILING_FACTOR = 10  # uncapped passes still trim beyond max_outbox * this
 _TAIL = 64  # bytes of the last line read, kept to recognise the file at the stored offset
 
 
@@ -248,8 +249,15 @@ class Bridge:
             self.store.rollback()
             raise
 
-    def tick(self) -> None:
-        """Housekeeping with no new input: time out waits, prune, trim."""
+    def tick(self, cap: bool = True) -> int:
+        """Housekeeping with no new input: time out waits, prune, trim.
+
+        Returns how many unsent events the outbox cap dead-lettered (reason ``outbox_full``).
+        ``cap=False`` leaves the cap for later: ``tail`` applies it only after a pass that
+        couldn't send, so a large backlog read in one poll isn't dead-lettered while
+        Revenium is healthy.
+        """
+        self._no_open_transaction("housekeeping")
         now = self.clock()
         self.store.begin()
         try:
@@ -258,7 +266,11 @@ class Bridge:
             self.store.prune_outbox(now - self.config.span_ttl_seconds)
             self.store.prune_done(now - self.config.dedupe_seconds)
             expired = self.store.expire_retries(now - self.config.retry_window_seconds, now)
-            dropped = self.store.trim_outbox(self.config.max_outbox, now)
+            # Uncapped (Revenium healthy, a backlog draining) the outbox may still not grow
+            # past a hard ceiling: degraded sending or input faster than one bridge can send
+            # would otherwise grow it without bound.
+            limit = self.config.max_outbox if cap else self.config.max_outbox * HARD_CEILING_FACTOR
+            dropped = self.store.trim_outbox(limit, now)
             forgotten = self.store.trim_dead_letter(self.config.max_dead_letter)
             spans_forgotten = self.store.trim_spans(self.config.max_spans)
             self.store.commit()
@@ -273,6 +285,7 @@ class Bridge:
             log.error("dead-letter table full: forgot the %d oldest entries", forgotten)
         if spans_forgotten:
             log.warning("span table full: forgot the %d oldest span skeletons", spans_forgotten)
+        return dropped
 
     def drain(self) -> None:
         """Release every pending tool span now (used at shutdown of a one-shot run)."""
@@ -320,6 +333,7 @@ class Bridge:
                   "more": 0}
         if self.sender is None:
             return counts
+        self._no_open_transaction("send")
         now = self.clock()
         # The retry window holds in every mode, `once` included, not only in tick().
         expired = self.store.expire_retries(now - self.config.retry_window_seconds, now)
@@ -431,10 +445,7 @@ class Bridge:
                     break  # the oversized line isn't finished yet
                 offset += skipped
                 log.warning("skipped an input line over %d bytes", cap)
-                self.store.begin()
-                self.store.set_offset(offset)
-                self.store.set_tail(b"")
-                self.store.commit()
+                self._save_position(offset, b"")
                 continue
             if not line or not line.endswith(b"\n"):
                 break  # EOF, or a line still being written
@@ -443,11 +454,25 @@ class Bridge:
                 self.ingest_line(line, offset)
                 lines += 1
             else:
-                self.store.begin()
-                self.store.set_offset(offset)
-                self.store.set_tail(line[-_TAIL:])
-                self.store.commit()
+                self._save_position(offset, line[-_TAIL:])
         return lines
+
+    def _save_position(self, offset: int, tail: bytes) -> None:
+        self.store.begin()
+        try:
+            self.store.set_offset(offset)
+            self.store.set_tail(tail)
+            self.store.commit()
+        except Exception:
+            self.store.rollback()  # never leave a transaction open for the next writer
+            raise
+
+    def _no_open_transaction(self, where: str) -> None:
+        """Backstop: a transaction left open by a failed write would swallow every later
+        write (sent marks, attempt marks) without reaching disk, so a restart would resend."""
+        if self.store.db.in_transaction:
+            log.error("%s: a database transaction was left open by an earlier failure; rolling it back", where)
+            self.store.rollback()
 
     def _skip_to_newline(self, already: int) -> Optional[int]:
         """Read past the rest of an oversized line; its full length, or None if it has no end yet."""
@@ -509,7 +534,10 @@ class Bridge:
         if getattr(self, "_fh", None) is None:
             if st is None:
                 return 0
-            self._open(path, fresh=False)
+            # After a rotation whose reopen failed, the new file is known to be new: no
+            # "replaced while stopped" warning, same result (it is read from 0).
+            self._open(path, fresh=getattr(self, "_reopen_after_rotation", False))
+            self._reopen_after_rotation = False
         # Truncation is judged on the open handle before reading. Comparing a size
         # taken before the read with the offset after it would mistake an append
         # during the read for a truncation and re-read the whole file.
@@ -522,8 +550,13 @@ class Bridge:
         if st is not None and f"{st.st_dev}:{st.st_ino}" != self._file_id:
             lines += self._read_lines()
             self._fh.close()
+            # Forget the closed handle first: if opening the new file fails, the next
+            # poll opens it again instead of reading a closed file forever.
+            self._fh = None
+            self._reopen_after_rotation = True
             log.info("input file rotated; following the new file")
             self._open(path, fresh=True)
+            self._reopen_after_rotation = False
             lines += self._read_lines()
         return lines
 
@@ -546,12 +579,22 @@ class Bridge:
         """
         backoff, next_send = poll_seconds, 0.0
         while not stop():
+            # Reading the input and sending are separate: a failing read (a file that
+            # can't be opened right now) must not stop the outbox from going out.
             try:
                 self.process_file(path)
-                self.tick()
+            except Exception:
+                log.exception("bridge loop error reading input; continuing")
+            try:
+                self.tick(cap=False)  # housekeeping runs even while the input can't be read
+            except Exception:
+                log.exception("bridge loop error in housekeeping; continuing")
+            try:
                 if self.pace_clock() >= next_send:
                     counts = self.flush(stop)
                     if counts["paused"]:
+                        # Revenium isn't taking events: now the outbox cap applies.
+                        self.tick()
                         next_send = self.pace_clock() + max(backoff, counts.get("retry_after", 0.0))
                         backoff = min(backoff * 2, 300.0)
                     else:
@@ -562,5 +605,5 @@ class Bridge:
                         if counts["more"]:
                             continue  # read input, then the next slice of the backlog, without the poll sleep
             except Exception:
-                log.exception("bridge loop error; continuing")
+                log.exception("bridge loop error sending; continuing")
             self.sleep(poll_seconds)

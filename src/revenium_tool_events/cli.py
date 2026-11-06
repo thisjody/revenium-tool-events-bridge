@@ -54,6 +54,16 @@ def disabled() -> bool:
 
 
 
+def _at_least_500(value: str) -> int:
+    try:
+        n = int(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError("--max-outbox takes a whole number") from None
+    if n < 500:
+        raise argparse.ArgumentTypeError("--max-outbox must be at least 500 (one send batch)")
+    return n
+
+
 def flush_all(bridge, stop=lambda: False) -> dict:
     """Flush slice after slice until nothing is due, Revenium asks to back off, or a stop.
 
@@ -81,9 +91,12 @@ def main(argv=None) -> int:
         sp = sub.add_parser(mode, help=help_)
         sp.add_argument("--input", required=True, help="OTel Collector file exporter output (OTLP/JSON lines)")
         sp.add_argument("--state", required=True, help="SQLite state file")
-        sp.add_argument("--dry-run", action="store_true", help="print events instead of sending them")
+        sp.add_argument("--dry-run", action="store_true", help="once only: print events instead of sending them")
         sp.add_argument("--max-wait-seconds", type=float, default=900.0)
         sp.add_argument("--poll-seconds", type=float, default=1.0)
+        sp.add_argument("--max-outbox", type=_at_least_500, default=100_000,
+                        help="unsent events kept while Revenium is unreachable; beyond this the oldest are "
+                             "dead-lettered (outbox_full) and can be requeued")
         sp.add_argument("--max-rps", type=float, default=100.0,
                         help="sends per second at most (Revenium allows 100 per key; 0 = no limit)")
         sp.add_argument("--skip-tool", action="append", default=[], metavar="TOOL_ID",
@@ -112,6 +125,9 @@ def main(argv=None) -> int:
             "REVENIUM_TOOL_EVENTS_DISABLED is set; not reading the input and not sending")
         return 0
 
+    if args.dry_run and args.mode != "once":
+        print("--dry-run works with once only (tail would advance the state file without sending)", file=sys.stderr)
+        return 2
     sender = None
     if not args.dry_run:
         key = os.environ.get("REVENIUM_METERING_API_KEY", "").strip()
@@ -126,7 +142,7 @@ def main(argv=None) -> int:
         logging.getLogger("revenium_tool_events").info("sending tool events to %s", url)
         sender = HttpSender(key, url)
 
-    config = Config(max_wait_seconds=args.max_wait_seconds, max_rps=args.max_rps,
+    config = Config(max_wait_seconds=args.max_wait_seconds, max_rps=args.max_rps, max_outbox=args.max_outbox,
                     skip_tools=frozenset(args.skip_tool))
     bridge = Bridge(Store(args.state), sender, config)
     stopping = []
@@ -149,18 +165,26 @@ def main(argv=None) -> int:
 
 
 def _once(args, bridge, stopping) -> int:
-    bridge.process_file(args.input)
-    bridge.drain()
-    if args.dry_run:
-        for body in bridge.store.iter_bodies(["ready"]):
-            print(json.dumps(json.loads(body)))
-    else:
+    try:
+        bridge.process_file(args.input)
+        bridge.drain()
+        if args.dry_run:
+            for body in bridge.store.iter_bodies(["ready"]):
+                print(json.dumps(json.loads(body)))
+            return 0
         counts = flush_all(bridge, lambda: bool(stopping))
+        # Prune and cap as tail does, so a cron-driven once stays bounded (--max-outbox).
+        # Events over the cap go to the dead-letter table as outbox_full, counted here and
+        # requeueable later; never silently.
+        # Cap only when Revenium wasn't taking events, as tail does; a stopped healthy pass keeps
+        # its leftovers for the next run (up to the hard ceiling).
+        counts["outbox_full"] = bridge.tick(cap=bool(counts["paused"]))
+        counts["unsent"] = bridge.store.counts().get("ready", 0)
         print(json.dumps(counts))
-        if counts["paused"] or (stopping and counts["more"]):
-            return 1  # stopped early (Revenium unavailable or refusing, or a signal): events still due
-    return 0
-
+        # Anything left unsent or capped: exit 1. Unsent events go out on the next run, inside the window.
+        return 1 if counts["unsent"] or counts["outbox_full"] else 0
+    finally:
+        bridge.close()
 
 if __name__ == "__main__":
     sys.exit(main())

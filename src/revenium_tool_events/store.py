@@ -87,7 +87,8 @@ RETRY_WINDOW_SECONDS = 23 * 3600.0
 
 # Statuses after which an earlier POST may have been stored even though the bridge
 # didn't see a 2xx: no answer (0), a timeout or overload answer, a key still in
-# progress (409 on a key Revenium is still storing; any other 409 is a rejection).
+# progress (409 on a key Revenium is still storing; any other 409 is a rejection),
+# or an interim 1xx with no final answer read.
 _MAYBE_LANDED = (0, 408, 409, 425, 429)
 
 
@@ -403,7 +404,7 @@ class Store:
                 body, status, reason, attempts, created = row
                 # A 4xx rejection was refused outright, and a never-attempted event was never sent.
                 maybe_landed = reason == RETRY_WINDOW_EXPIRED or (
-                    reason != REJECTED_BY_REVENIUM and attempts > 0 and (status in _MAYBE_LANDED or status >= 500))
+                    reason != REJECTED_BY_REVENIUM and attempts > 0 and (status in _MAYBE_LANDED or status >= 500 or 100 <= status < 200))
                 if maybe_landed and now - created > window_seconds and not force:
                     refused.append(tid)
                     continue
