@@ -22,6 +22,7 @@ with the new offset, so a crash replays the line or doesn't, never half of it.
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 from dataclasses import asdict
 from typing import Iterable, List, Optional, Tuple
@@ -63,6 +64,7 @@ _OUTBOX_COLUMNS = {
 _INDEXES = """
 CREATE INDEX IF NOT EXISTS outbox_due ON outbox(state, next_attempt, created);
 CREATE INDEX IF NOT EXISTS pending_age ON pending(first_seen);
+CREATE INDEX IF NOT EXISTS spans_age ON spans(seen_at);
 DROP INDEX IF EXISTS outbox_ready;
 """
 
@@ -76,6 +78,9 @@ DYNAMIC_TOOL_ID = "dynamic_tool_id"          # toolId looks per-call; never sent
 
 class Store:
     def __init__(self, path: str) -> None:
+        # Created owner-only, and never through a symlink. SQLite gives the -wal and
+        # -shm files the same mode as this one.
+        os.close(os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600))
         self.db = sqlite3.connect(path, isolation_level=None)
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.execute("PRAGMA synchronous=FULL")
@@ -162,6 +167,16 @@ class Store:
     def prune_spans(self, older_than: float) -> None:
         self.db.execute("DELETE FROM spans WHERE seen_at < ?", (older_than,))
 
+    def trim_spans(self, max_rows: int) -> int:
+        """Forget the oldest span skeletons beyond ``max_rows``; returns how many."""
+        n = self.db.execute("SELECT COUNT(*) FROM spans").fetchone()[0]
+        excess = n - max_rows
+        if excess <= 0:
+            return 0
+        self.db.execute(
+            "DELETE FROM spans WHERE rowid IN (SELECT rowid FROM spans ORDER BY seen_at, rowid LIMIT ?)", (excess,))
+        return excess
+
     # -- pending tool spans -------------------------------------------------
     def add_pending(self, span: Span, now: float) -> None:
         self.db.execute(
@@ -221,6 +236,19 @@ class Store:
             "UPDATE outbox SET attempts=attempts+1, next_attempt=?, last_status=?, last_code=? WHERE transaction_id=?",
             (due, status, code, transaction_id),
         )
+
+    def mark_attempted(self, transaction_id: str, now: float) -> bool:
+        """Before a POST: flag the event as tried (next_attempt > 0) so expire_retries covers it.
+
+        True when this call set the flag, so ``unmark_attempted`` can take it back.
+        """
+        return self.db.execute(
+            "UPDATE outbox SET next_attempt=? WHERE transaction_id=? AND next_attempt=0", (now, transaction_id)
+        ).rowcount == 1
+
+    def unmark_attempted(self, transaction_id: str) -> None:
+        """After an endpoint-wide refusal (3xx, 401, 403, 404): nothing was stored, so the POST doesn't count."""
+        self.db.execute("UPDATE outbox SET next_attempt=0 WHERE transaction_id=?", (transaction_id,))
 
     def bump_attempt(self, transaction_id: str) -> None:
         self.db.execute("UPDATE outbox SET attempts=attempts+1 WHERE transaction_id=?", (transaction_id,))
@@ -342,10 +370,16 @@ class Store:
                 if maybe_landed and now - created > window_seconds and not force:
                     refused.append(tid)
                     continue
+                # An event that may already be stored keeps its history: `created` still dates
+                # Revenium's 24-hour window, next_attempt > 0 keeps it under expire_retries,
+                # and attempts and status keep the refusal above in force if it is
+                # dead-lettered again. Any other event can't have been stored (or the
+                # operator forced it), so its window starts now.
+                fresh = force or not maybe_landed
                 self.db.execute(
                     "INSERT OR REPLACE INTO outbox(transaction_id, body, state, attempts, created, next_attempt, "
-                    "last_status, last_code) VALUES (?, ?, 'ready', 0, ?, 0, 0, '')",
-                    (tid, body, now),
+                    "last_status, last_code) VALUES (?, ?, 'ready', ?, ?, ?, ?, '')",
+                    (tid, body, attempts, now if fresh else created, 0 if fresh else 1, status),
                 )
                 self.db.execute("DELETE FROM dead_letter WHERE transaction_id=?", (tid,))
                 n += 1

@@ -35,8 +35,10 @@ _JOB_ID = re.compile(r"^(?!types$|conversion-funnel$)[a-zA-Z0-9][a-zA-Z0-9._-]{0
 # classes look like. Anything else (spaces, quotes, braces, newlines) is free
 # text and is dropped.
 _IDENT = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.:/@+-]{0,127}$")
-# Agent and organization names may carry spaces ("Billing Support Squad").
-_NAME = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_ .:/@+-]{0,127}$")
+# Agent, organization and product names may carry spaces ("Billing Support
+# Squad"), but at most four words and no run of 8 or more digits (with spaces or
+# dashes between them), so a sentence or a card number is not a name.
+_NAME = re.compile(r"^(?=.{1,128}$)(?!.*\d[\d -]{6,}\d)[A-Za-z0-9_][A-Za-z0-9_.:/@+-]*(?: [A-Za-z0-9_.:/@+-]+){0,3}$")
 
 
 # The only GenAI operation that becomes a tool event. Selection is a positive
@@ -133,6 +135,8 @@ def build_event(
     tool = tool_name(span)
     if tool is None:
         return None
+    if not span.start_ns or not span.end_ns or span.end_ns < span.start_ns:
+        raise ValueError("span start/end time missing or out of range")  # never send a 1970 event
     failed = span.status_code == STATUS_ERROR or bool(span.attrs.get("error.type"))
     duration_ms = max(0, (span.end_ns - span.start_ns) // 1_000_000) if span.end_ns else 0
 
@@ -223,6 +227,38 @@ def invalid(event: Any) -> Optional[str]:
             return "transactionId is not a UUID"
     except ValueError:
         return "transactionId is not a UUID"
+    return None
+
+
+_META_KEYS = frozenset({"spanId", "toolType", "toolCallId", "agentId", "instrumentationScope"})
+
+
+def _is_ident(value: Any) -> bool:
+    return isinstance(value, str) and _ident(value) is not None
+
+
+def off_allow_list(event: Mapping[str, Any]) -> Optional[str]:
+    """Why a body holds something ``build_event`` never writes; None when it is clean.
+
+    ``invalid`` checks a body against Revenium's schema. This checks it against
+    the bridge's own allow-list, so a row written into the outbox by anything
+    but ``build_event`` (free text in a name, a credential, extra metadata) is
+    dead-lettered instead of sent.
+    """
+    for key in ("costUsd", "subscriberCredential", "workflowId"):
+        if key in event:
+            return f"{key} is never sent by the bridge"
+    if event.get("operation") not in (None, "execute"):
+        return "operation is not execute"
+    for key in ("toolId", "errorMessage", "traceId"):
+        if event.get(key) is not None and not _is_ident(event[key]):
+            return f"{key} is not an identifier"
+    for key in ("agent", "organizationName", "productName"):
+        if event.get(key) is not None and (not isinstance(event[key], str) or _name(event[key]) != event[key]):
+            return f"{key} is not a name"
+    meta = event.get("usageMetadata") or {}
+    if not isinstance(meta, dict) or set(meta) - _META_KEYS or not all(_is_ident(v) for v in meta.values()):
+        return "usageMetadata holds more than identifiers"
     return None
 
 

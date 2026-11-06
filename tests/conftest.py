@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Dict, List
@@ -79,10 +80,19 @@ class FakeRevenium:
     Same key + same body -> replay (not stored again); same key + different
     body -> 409 idempotency_key_mismatch. ``stored`` is what Revenium would
     have recorded; ``requests`` is every request that reached it.
+
+    With ``key_ttl`` set, a key is remembered only that many seconds after it
+    was first stored (Revenium documents 24 hours), on ``clock``: a resend
+    after that is stored again. ``billed`` lists every key each time it is
+    stored, so a key in it twice is an event billed twice.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, key_ttl: float | None = None, clock=time.time) -> None:
         self.stored: Dict[str, str] = {}
+        self.billed: List[str] = []
+        self.key_ttl = key_ttl
+        self.clock = clock
+        self._stored_at: Dict[str, float] = {}
         self.requests: List[dict] = []
         self.fail_next = 0  # answer this many requests with 503 first
         self.fail_keys: Dict[str, int] = {}  # key -> this many 503s for that key (-1: forever)
@@ -99,6 +109,9 @@ class FakeRevenium:
                 body = self.rfile.read(int(self.headers.get("Content-Length", 0))).decode()
                 key = self.headers.get("Idempotency-Key")
                 with outer.lock:
+                    if (outer.key_ttl is not None and key in outer.stored
+                            and outer.clock() - outer._stored_at[key] > outer.key_ttl):
+                        del outer.stored[key]  # the idempotency window has passed: Revenium forgot the key
                     outer.requests.append({"path": self.path, "headers": {k.lower(): v for k, v in self.headers.items()}, "body": body})
                     if outer.fail_next:
                         outer.fail_next -= 1
@@ -112,7 +125,10 @@ class FakeRevenium:
                     elif key in outer.stored and outer.stored[key] != body:
                         status, resp = 409, {"error": {"code": "idempotency_key_mismatch"}}
                     else:
-                        outer.stored.setdefault(key, body)
+                        if key not in outer.stored:
+                            outer.stored[key] = body
+                            outer._stored_at[key] = outer.clock()
+                            outer.billed.append(key)
                         status, resp = 201, {"id": key, "label": "x", "resourceType": "tool-event", "signature": "s"}
                 data = json.dumps(resp).encode()
                 self.send_response(status)

@@ -5,14 +5,19 @@
 # v0.139.0. Set REVENIUM_METERING_API_KEY in the collector's environment.
 #
 # What it does, on every span before it leaves the collector:
-#   * keeps only an allow-list of attributes: the GenAI identifiers, model,
-#     provider, token usage and finish reasons Revenium reads, Revenium's own
-#     revenium.* attribution, and error.type. Everything else is removed, so
+#   * keeps only an allow-list of attributes, each named: the GenAI
+#     identifiers, model, provider, token counts, finish reasons, temperature
+#     and HTTP status Revenium reads, the revenium.* attribution fields its
+#     OTLP ingest documents, and error.type. Everything else is removed, so
 #     prompts, completions, tool arguments and results, ADK's
 #     gcp.vertex.agent.* payloads, and any other framework's content
-#     attributes never leave the collector. Resources keep service.*,
-#     deployment.*, telemetry.*, host.name and revenium.*, minus
-#     revenium.api_key;
+#     attributes never leave the collector. Resources keep service.name,
+#     .namespace, .version and .instance.id, deployment.environment,
+#     cloud.region, telemetry.sdk.*, host.name, the GenAI provider and the
+#     same revenium.* fields;
+#   * never keeps anything credential-shaped: revenium.api_key and
+#     revenium.subscriber.credential.* are not on the list;
+#   * deletes every instrumentation scope attribute and clears trace_state;
 #   * keeps "exception" span events and, on them, only exception.type (a
 #     class name); every other span event goes (gen_ai.*.message events carry
 #     content), and the span status message is blanked;
@@ -21,7 +26,9 @@
 # The strip processor runs with error_mode: propagate, so a statement that
 # fails drops the batch rather than letting it through unstripped.
 #
-# Span names are not rewritten; keep content out of your span names.
+# Not stripped: span names (keep content out of them) and span links. OTTL
+# has no context for links, so their attributes and trace_state pass through
+# as the producer wrote them. The bridge never reads either.
 #
 # Both pipelines send every span. Revenium's OTLP ingest meters the model
 # spans and skips execute_tool, invoke_agent and create_agent by design; the
@@ -43,16 +50,18 @@ processors:
     trace_statements:
       - context: resource
         statements:
-          - keep_matching_keys(attributes, "^(service\\..+|deployment\\..+|telemetry\\..+|host\\.name|revenium\\..+)$")
-          - delete_key(attributes, "revenium.api_key")
+          - keep_matching_keys(resource.attributes, "^(service\\.(name|namespace|version|instance\\.id)|deployment\\.environment(\\.name)?|cloud\\.region|telemetry\\.sdk\\.(name|language|version)|host\\.name|gen_ai\\.(provider\\.name|system)|revenium\\.(organization\\.name|product\\.name|subscription\\.id|subscriber\\.(id|email)|system\\.fingerprint|agent\\.name|task\\.type|trace\\.(type|name)|transaction\\.name|squad\\.(id|name|role)|job\\.(id|name|type|version)|operation\\.subtype|retry\\.number|request\\.stream|middleware\\.source))$")
+      - context: scope
+        statements:
+          - delete_matching_keys(scope.attributes, ".*")
       - context: span
         statements:
-          - keep_matching_keys(attributes, "^(gen_ai\\.(operation\\.name|provider\\.name|system|request\\.model|response\\.model|response\\.id|response\\.finish_reasons|usage\\..+|agent\\.(name|id)|tool\\.(name|type|call\\.id)|conversation\\.id)|revenium\\..+|error\\.type|server\\.(address|port))$")
-          - delete_key(attributes, "revenium.api_key")
-          - set(status.message, "")
+          - keep_matching_keys(span.attributes, "^(gen_ai\\.(operation\\.name|provider\\.name|system|request\\.(model|temperature)|response\\.(model|id|finish_reasons)|usage\\.[a-z_.]+_tokens|agent\\.(name|id)|tool\\.(name|type|call\\.id))|revenium\\.(organization\\.name|product\\.name|subscription\\.id|subscriber\\.(id|email)|system\\.fingerprint|agent\\.name|task\\.type|trace\\.(type|name)|transaction\\.name|squad\\.(id|name|role)|job\\.(id|name|type|version)|operation\\.subtype|retry\\.number|request\\.stream|middleware\\.source)|error\\.type|http\\.response\\.status_code)$")
+          - set(span.status.message, "")
+          - set(span.trace_state, "")
       - context: spanevent
         statements:
-          - keep_keys(attributes, ["exception.type"])
+          - keep_keys(spanevent.attributes, ["exception.type"])
 
   transform/agent_name:
     error_mode: ignore

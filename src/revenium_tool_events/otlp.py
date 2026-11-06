@@ -39,8 +39,8 @@ _NAME_KEYS = frozenset(
     {"gen_ai.agent.name", "revenium.agent.name", "revenium.organization.name", "revenium.product.name"}
 )
 _IDENT = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.:/@+-]{0,127}$")
-_NAME = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_ .:/@+-]{0,127}$")
-_SPAN_NAME = re.compile(r"^(execute_tool|invoke_agent) [A-Za-z0-9_][A-Za-z0-9_.:/@+-]{0,127}")
+_NAME = re.compile(r"^(?=.{1,128}$)(?!.*\d[\d -]{6,}\d)[A-Za-z0-9_][A-Za-z0-9_.:/@+-]*(?: [A-Za-z0-9_.:/@+-]+){0,3}$")
+_SPAN_NAME = re.compile(r"^(execute_tool|invoke_agent) [A-Za-z0-9_][A-Za-z0-9_.:/@+-]{0,127}$")
 
 
 def _clean(key: str, value: str) -> Optional[str]:

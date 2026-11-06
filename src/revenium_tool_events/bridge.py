@@ -32,11 +32,12 @@ from __future__ import annotations
 import json
 import logging
 import os
+import stat
 import time
 from dataclasses import dataclass
 from typing import Callable, FrozenSet, Optional, Protocol, Tuple
 
-from .events import build_event, dynamic_tool_id, encode, invalid, is_tool_run, tool_name
+from .events import build_event, dynamic_tool_id, encode, invalid, is_tool_run, off_allow_list, tool_name
 from .otlp import Span, iter_spans
 from .sender import HALT, MAX_RETRY_AFTER, REJECTED, RETRY, SENT, SendResult
 from .store import DYNAMIC_TOOL_ID, INVALID, OUTBOX_FULL, REJECTED_BY_REVENIUM, Store
@@ -86,8 +87,17 @@ class Config:
     skip_tools: FrozenSet[str] = frozenset()
     # Dead-letter rows kept; beyond this the oldest are forgotten (logged).
     max_dead_letter: int = 100_000
-    # Longer input lines are skipped (a collector export is far smaller).
-    max_line_bytes: int = 64 * 1024 * 1024
+    # Longer input lines are skipped and logged. A collector export is far
+    # smaller: an SDK exports at most 512 spans a batch by default, and a
+    # stripped span is well under a kilobyte.
+    max_line_bytes: int = 16 * 1024 * 1024
+    # Span skeletons kept for attribution; beyond this the oldest are forgotten
+    # (logged). A tool span whose agent span was forgotten waits out
+    # max_wait_seconds and is sent without an agent.
+    max_spans: int = 1_000_000
+    # Ancestors walked looking for the owning invoke_agent span. A tool nested
+    # deeper than this under its agent is sent without one.
+    max_ancestors: int = 64
 
 
 _WAIT = object()
@@ -127,7 +137,7 @@ class Bridge:
         product = a.get("revenium.product.name")
         agent = explicit
         cur, seen = tool.parent_span_id, set()
-        while cur and cur not in seen:
+        while cur and cur not in seen and len(seen) < self.config.max_ancestors:
             seen.add(cur)
             row = self.store.get_span(tool.trace_id, cur)
             if row is None:
@@ -216,6 +226,8 @@ class Bridge:
                 self.store.add_span(span, now)
                 if is_tool_run(span):
                     self.store.add_pending(span, now)
+                elif span.operation == "execute_tool":
+                    log.info("execute_tool span %s names no usable tool; not sent", span.span_id)
             self._release_pending(now, trace_ids={s.trace_id for s in spans})
             self.store.set_offset(end_offset)
             self.store.commit()
@@ -234,6 +246,7 @@ class Bridge:
             expired = self.store.expire_retries(now - self.config.retry_window_seconds, now)
             dropped = self.store.trim_outbox(self.config.max_outbox, now)
             forgotten = self.store.trim_dead_letter(self.config.max_dead_letter)
+            spans_forgotten = self.store.trim_spans(self.config.max_spans)
             self.store.commit()
         except Exception:
             self.store.rollback()
@@ -244,6 +257,8 @@ class Bridge:
             log.error("outbox full: dead-lettered the %d oldest unsent tool events (%s)", dropped, OUTBOX_FULL)
         if forgotten:
             log.error("dead-letter table full: forgot the %d oldest entries", forgotten)
+        if spans_forgotten:
+            log.warning("span table full: forgot the %d oldest span skeletons", spans_forgotten)
 
     def drain(self) -> None:
         """Release every pending tool span now (used at shutdown of a one-shot run)."""
@@ -289,6 +304,10 @@ class Bridge:
         if self.sender is None:
             return counts
         now = self.clock()
+        # The retry window holds in every mode, `once` included, not only in tick().
+        expired = self.store.expire_retries(now - self.config.retry_window_seconds, now)
+        if expired:
+            log.error("%d tool events still failing after the retry window; dead-lettered", expired)
         streak = rejected_streak = 0
         while True:
             batch = self.store.ready(self.config.flush_batch, now)
@@ -297,7 +316,7 @@ class Bridge:
             for tid, body, attempts in batch:
                 try:
                     parsed = json.loads(body)
-                    why = invalid(parsed)
+                    why = invalid(parsed) or off_allow_list(parsed)
                 except (ValueError, RecursionError):
                     why = "not JSON"
                 if why is None and tid != parsed.get("transactionId"):
@@ -308,6 +327,9 @@ class Bridge:
                     counts["invalid"] += 1
                     continue
                 self._pace()
+                # Committed before the POST: if the process dies after Revenium stores the
+                # event, the retry window still covers it on restart.
+                marked = self.store.mark_attempted(tid, now)
                 try:
                     result = self.sender.send(tid, body)
                 except Exception as e:  # a custom sender misbehaving: fail open
@@ -335,7 +357,10 @@ class Bridge:
                         return counts
                 elif result.outcome == HALT:
                     # The endpoint or the key is wrong for every event, not this one: hold them all.
+                    # Nothing was stored, so this POST doesn't start the retry window.
                     self.store.bump_attempt(tid)
+                    if marked:
+                        self.store.unmark_attempted(tid)
                     log.error("Revenium refused the request (HTTP %s); holding the outbox", result.status)
                     counts["paused"] = 1
                     return counts
@@ -398,8 +423,17 @@ class Bridge:
                 return total
 
     def _open(self, path: str, fresh: bool) -> None:
-        self._fh = open(path, "rb")
-        st = os.fstat(self._fh.fileno())
+        # O_NONBLOCK so a FIFO is refused here instead of blocking the open; it
+        # changes nothing for a regular file. A FIFO, a device or a socket is
+        # refused: the bridge seeks by offset and tells rotation by inode.
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            os.close(fd)
+            self._fh = None
+            raise OSError(f"input is not a regular file: {path}")
+        os.set_blocking(fd, True)
+        self._fh = os.fdopen(fd, "rb")
         self._file_id = f"{st.st_dev}:{st.st_ino}"
         stored = self.store.file_id()
         if fresh or (stored and stored != self._file_id):
@@ -422,6 +456,12 @@ class Bridge:
             if st is None:
                 return 0
             self._open(path, fresh=False)
+        # Truncation is judged on the open handle before reading. Comparing a size
+        # taken before the read with the offset after it would mistake an append
+        # during the read for a truncation and re-read the whole file.
+        if os.fstat(self._fh.fileno()).st_size < self.store.offset():
+            log.info("input truncated; starting from 0")
+            self.store.set_position(self._file_id, 0)
         # Read what the open file holds. If the path has already moved on to a
         # new file, the open one is complete: drain it, then switch.
         lines = self._read_lines()
@@ -430,10 +470,6 @@ class Bridge:
             self._fh.close()
             log.info("input file rotated; following the new file")
             self._open(path, fresh=True)
-            lines += self._read_lines()
-        elif st is not None and st.st_size < self.store.offset():
-            log.info("input truncated; starting from 0")
-            self.store.set_position(self._file_id, 0)
             lines += self._read_lines()
         return lines
 

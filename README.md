@@ -24,13 +24,14 @@ agent framework --OTLP--> OTel Collector --+--> Revenium OTLP (model spans, mete
                                            +--> file --> revenium-tool-events --> POST /meter/v2/tool/events
 ```
 
-- **Selects tool runs by a positive allow-list.** A span is a tool run only if `gen_ai.operation.name` is exactly `execute_tool` and it names a tool with an identifier. Other operations are never emitted, whether known or not: `chat`, `generate_content`, `embeddings`, `invoke_agent`, `create_agent`, `invoke_workflow`, `execute_event_loop_cycle`, or anything new. The span name alone doesn't count. ADK's `(merged tools)` placeholder span is not a tool run, since each parallel call also has its own span and counting the wrapper would double-bill.
-- **Attributes each tool run to its agent.** The agent is the nearest `invoke_agent` ancestor. A nested agent run inside a tool, such as an ADK `AgentTool` or a Strands agent-as-tool, gets its own agent. Agent spans are read for their name only and are never emitted. Agent spans end after the tools they run, so they usually arrive in a later export. The bridge holds a tool span until its agent span arrives, or until `--max-wait-seconds` (default 900), and then sends it without an agent.
+- **Selects tool runs by a positive allow-list.** A span is a tool run only if `gen_ai.operation.name` is exactly `execute_tool` and it names a tool with an identifier. Other operations are never emitted, whether known or not: `chat`, `generate_content`, `embeddings`, `invoke_agent`, `create_agent`, `invoke_workflow`, `execute_event_loop_cycle`, or anything new. The span name alone doesn't count. A tool name that isn't an identifier, such as `Read website content`, is not sent and is logged; it is never cut down to its first word, which would bill different tools under one name. ADK's `(merged tools)` placeholder span is not a tool run, since each parallel call also has its own span and counting the wrapper would double-bill.
+- **Attributes each tool run to its agent.** The agent is the nearest `invoke_agent` ancestor. A nested agent run inside a tool, such as an ADK `AgentTool` or a Strands agent-as-tool, gets its own agent. Agent spans are read for their name only and are never emitted. Agent spans end after the tools they run, so they usually arrive in a later export. The bridge holds a tool span until its agent span arrives, or until `--max-wait-seconds` (default 900), and then sends it without an agent. The walk up the parent chain stops after 64 ancestors, so a tool nested deeper than that under its agent is sent without one.
 - **Sends one event per tool run.** `transactionId` is `uuid5(namespace, "<trace_id>:<span_id>")`. The body is canonical JSON built only from the span, its ancestors and its resource. Every send carries `Idempotency-Key: <transactionId>`. The bridge keeps a sent flag per event in SQLite. If that state is lost and the input is replayed within Revenium's 24-hour window, Revenium replays its first answer for the same key and body ([Idempotency](https://docs.revenium.io/integrations/idempotency)). A replay that resolves differently gets `409 idempotency_key_mismatch`, for example a tool sent unattributed after a timeout and replayed later with its agent. The bridge counts that as delivered, because Revenium already holds an event for that tool run.
-- **Crash-safe.** Each input line, its pending tool spans, its finished events and the new file offset are committed in one SQLite transaction. A crash replays at most one line. Events not yet marked sent are re-sent under the same key.
+- **Crash-safe.** Each input line, its pending tool spans, its finished events and the new file offset are committed in one SQLite transaction. A crash replays at most one line. Events not yet marked sent are re-sent under the same key. Each attempt is recorded before its POST, so an event whose POST landed just before the process died is still inside the 24-hour retry window when the bridge restarts. The state file is created owner-only (`0600`), and is never opened through a symlink.
 - **One bad event never stops metering.** See [Delivery](#delivery-and-the-dead-letter-table).
-- **Fails open.** Lines that aren't JSON, malformed exports, out-of-range span times and lines over 64 MB are skipped and logged, and the bridge moves on. The bridge runs beside the process that produced the spans and never raises into it.
-- **Follows rotation.** The input is read through an open handle, like `tail -F`. When the collector rotates the file, the bridge reads the old file to its end before switching to the new one. If the file is replaced while the bridge is stopped, the new file is read from the start, and lines written to the old file after the bridge's last read are missed.
+- **Fails open.** Lines that aren't JSON, malformed exports and lines over 16 MiB are skipped and logged, and the bridge moves on. A tool span whose start or end time is missing, out of range or reversed is dropped and logged, never sent with a made-up date or duration. The bridge runs beside the process that produced the spans and never raises into it.
+- **Follows rotation.** The input is read through an open handle, like `tail -F`. When the collector rotates the file, the bridge reads the old file to its end before switching to the new one. If the file is replaced while the bridge is stopped, the new file is read from the start, and lines written to the old file after the bridge's last read are missed. The input must be a regular file; a FIFO, device or socket is refused.
+- **Bounded.** The bridge keeps up to 1,000,000 span skeletons for attribution, for up to 24 hours. Beyond that the oldest are forgotten, with a log line, and a tool span whose agent span was forgotten is sent without an agent after its wait.
 
 ### What an event carries
 
@@ -60,7 +61,7 @@ hermes-revenium learned that Revenium creates a job for any `agenticJobId` it ha
 
 ### What it never sends
 
-- **Content.** No prompts, completions, tool arguments, tool results or system instructions. The span parser reads a fixed list of attributes and keeps a value only if it looks like an identifier (agent, organization and product names may also contain spaces). Free text is dropped when it is read, so it never reaches the state file either.
+- **Content.** No prompts, completions, tool arguments, tool results or system instructions. The span parser reads a fixed list of attributes and keeps a value only if it looks like an identifier. Agent, organization and product names may also contain spaces, up to four words, with no run of 8 or more digits, so a sentence or a card number is not taken for a name. Free text is dropped when it is read, so it never reaches the state file either.
 - **Secrets.** Not the `revenium.api_key` resource attribute, and no exception messages, stack traces or span status messages. Following `revenium-python-sdk`, a failure sends its class only. Free text placed in an identifier field (for example `error.type: "ValueError: password=..."`) is dropped. A secret that is itself shaped like an identifier would pass, so keep tool, agent, organization and product names non-sensitive.
 - **Tokens or `costUsd`.** Model calls under a tool are already metered as completions, and the tool's price comes from Revenium's Tool Registry.
 - **`subscriberCredential`.**
@@ -83,10 +84,10 @@ Five transient failures in a row read as an outage, not a bad event, and pause t
 - Sends are paced to 100 per second, Revenium's per-key ceiling on `/meter/v2/**`. If an SDK meters completions under the same key, lower `--max-rps` so the two together stay under 100.
 - Five 4xx rejections in a row pause the pass. Revenium puts a key with sustained 4xx into a cooldown that doubles up to an hour, and that would also slow the key's completion metering.
 - Every pause waits at least as long as Revenium's `Retry-After`, and a retried event waits at least that long too.
-- Every event is checked locally before it is sent: the published schema's fields and types, the required `toolId` and `timestamp`, the `agenticJobId` pattern, an explicit `success`, and a UUID `transactionId` that equals the `Idempotency-Key`. An event that fails is never sent. It goes to the dead-letter table with reason `invalid`, so a bad body can't put the key into that cooldown.
+- Every event is checked locally before it is sent: the published schema's fields and types, the required `toolId` and `timestamp`, the `agenticJobId` pattern, an explicit `success`, and a UUID `transactionId` that equals the `Idempotency-Key`. Each is also checked against what the bridge itself builds: no `costUsd`, `subscriberCredential` or `workflowId`, identifiers where it writes identifiers, names where it writes names, and nothing in `usageMetadata` but its five ids. A row put in the outbox by anything else fails here. An event that fails is never sent. It goes to the dead-letter table with reason `invalid`, so a bad body can't put the key into that cooldown.
 
 An event also goes to the dead-letter table when:
-- it is still failing transiently 24 hours after it was queued (reason `retry_window_expired`). Revenium deduplicates a resend under the same key for 24 hours, so retrying past that could store a second event if an earlier attempt landed unseen;
+- it is still failing transiently 24 hours after it was queued (reason `retry_window_expired`). Revenium deduplicates a resend under the same key for 24 hours, so retrying past that could store a second event if an earlier attempt landed unseen. This holds in `once` mode too, and for an attempt cut off by a crash. A `3xx`, `401`, `403` or `404` stores nothing, so it doesn't start the window;
 - the outbox holds more than 100,000 unsent events (reason `outbox_full`, oldest first);
 - it fails the local check before sending (reason `invalid`) or its `toolId` looks per-call (reason `dynamic_tool_id`). Neither was ever sent.
 
@@ -98,7 +99,7 @@ revenium-tool-events dead-letter --state state.db   # one JSON line per dead-let
 revenium-tool-events dead-letter --state state.db --requeue <transactionId> ...   # or --requeue-all
 ```
 
-A requeued event goes back in the outbox under the same key and body, and the running bridge sends it. Requeue refuses an event that may already be stored (a timeout, 408, 429 or 5xx, or reason `retry_window_expired`) once it is more than 24 hours old, because Revenium no longer deduplicates its key and a resend could bill it twice; `--force` overrides that. A state file from 0.1.0 has its rejected and dropped events moved into the dead-letter table when it is opened.
+A requeued event goes back in the outbox under the same key and body, and the running bridge sends it. Requeue refuses an event that may already be stored (a timeout, 408, 429 or 5xx, or reason `retry_window_expired`) once it is more than 24 hours old, because Revenium no longer deduplicates its key and a resend could bill it twice; `--force` overrides that. A requeued event that may already be stored keeps its history: its 24-hour window still runs from when it was first queued, and if it is dead-lettered again the refusal still applies. An event that can't have been stored (a 4xx rejection, or never sent) starts a fresh window when it is requeued. A state file from 0.1.0 has its rejected and dropped events moved into the dead-letter table when it is opened.
 
 ## Running alongside Revenium's own metering
 
@@ -106,7 +107,7 @@ The bridge meters only tool runs that nothing else meters. Three setups would co
 
 - **`@meter_tool` / `meterTool` on the same function.** Revenium's Python and Node SDKs send their own tool event, with their own `transactionId`. Meter each tool one way. Either remove the decorator, or pass the tool's name to `--skip-tool` (repeat it for more) and the bridge never sends that tool.
 - **hermes-revenium on the same host.** Its `post_tool_call` hook ships every Hermes tool call through `revenium meter tool-event`. If that Hermes also exports OTel spans to the collector, either keep its spans out of the bridge's file or `--skip-tool` its tools.
-- **If Revenium starts metering `execute_tool` spans itself.** Today its OTLP endpoint skips them on purpose. If that changes, set `REVENIUM_TOOL_EVENTS_DISABLED=true`. `tail` and `once` then exit at once, without reading the input or sending. The state file is untouched, so if you turn the bridge back on it resumes from where it stopped.
+- **If Revenium starts metering `execute_tool` spans itself.** Today its OTLP endpoint skips them on purpose. If that changes, set `REVENIUM_TOOL_EVENTS_DISABLED=true`. `tail` and `once` then exit at once, without reading the input or sending. The state file is untouched. If you turn the bridge back on it resumes from where it stopped and sends every tool span written while it was off; if Revenium metered those itself, they are counted twice. Start from a fresh state file at the end of the input instead.
 
 The bridge sends no model calls, so it never double-counts completions an SDK or Revenium's OTLP endpoint already meters.
 
@@ -136,12 +137,18 @@ revenium-tool-events status --state /var/lib/revenium-tool-events/state.db      
 ### Collector recipe
 
 [`collector/otel-collector.yaml`](collector/otel-collector.yaml) is for otelcol-contrib (tested with v0.139.0). On every span it:
-- keeps an **allow-list** of attributes and drops the rest: the GenAI identifiers, model, provider, token usage and finish reasons Revenium reads, `revenium.*` attribution, and `error.type`. This removes content from any framework, including ones the recipe doesn't name, and deletes `revenium.api_key`;
+- keeps an **allow-list** of attributes, each one named, and drops the rest: the GenAI identifiers, model, provider, token counts, finish reasons, temperature and HTTP status Revenium reads, `error.type`, and the `revenium.*` fields Revenium's OTLP ingest documents (organization, product, subscription, subscriber id and email, system fingerprint, agent, task, trace and transaction names, squad, job, and the operational fields). This removes content from any framework, including ones the recipe doesn't name;
+- keeps nothing credential-shaped: `revenium.api_key`, `revenium.subscriber.credential.*` and any other `revenium.*` attribute not on the list are dropped;
+- deletes every instrumentation scope attribute and clears `trace_state`;
 - drops span events other than `exception`, and keeps only `exception.type` on those;
 - blanks span status messages;
 - maps `gen_ai.agent.name` to `revenium.agent.name`.
 
-The strip runs with `error_mode: propagate`, so a failure drops the batch instead of passing it through unstripped. Span names are not rewritten, so keep content out of them. The recipe sends every stripped span to Revenium's OTLP endpoint, which meters the model spans and skips the rest by design. It also writes the same spans to the file the bridge reads. The bridge doesn't rely on the recipe: run against raw, unstripped spans, it produces the same events.
+The strip runs with `error_mode: propagate`, so a failure drops the batch instead of passing it through unstripped. Two things are not stripped. Span names are not rewritten, so keep content out of them. Span links can't be: OTTL has no context for them, so a link's attributes and `trace_state` reach Revenium and the file as the producer wrote them. Neither reaches a tool event; the bridge reads neither.
+
+The recipe sends every stripped span to Revenium's OTLP endpoint, which meters the model spans and skips the rest by design. It also writes the same spans to the file the bridge reads. The bridge doesn't rely on the recipe: run against raw, unstripped spans, it produces the same events.
+
+The allow-list follows Revenium's [OTLP Integration](https://docs.revenium.io/integrations/otlp-integration) page as of 2026-11-05. Two things that page says Revenium reads are left out on purpose: `revenium.subscriber.credential.*` (a credential; if you attribute usage by credential, add it to the list yourself and send a key id or a hash, as Revenium advises, never the key), and `exception.message`, Revenium's first source for error details, which is free text, so Revenium gets `error.type` instead. `gen_ai.conversation.id` and `server.address`/`server.port`, kept by earlier versions of the recipe, are gone too: the page doesn't name them and the bridge doesn't read them. An attribute Revenium reads that the page doesn't name would be dropped the same way.
 
 Sending: the base URL must be `https` (plain `http` only to a loopback host), may not contain credentials, and redirects are never followed, so the API key only goes where you point it.
 
@@ -164,7 +171,7 @@ Run on 2026-11-04 from a GCE box against `https://api.revenium.ai`, on a free-pl
 
 ## Tests
 
-The tests run on real spans. `fixtures/adk` and `fixtures/strands` hold JSONL captured through the recipe collector from Google ADK 2.13.0 and Strands Agents 1.63.0, driven by stub models, so no API key is needed. `fixtures/generate/` regenerates them. Each fixture has `raw.jsonl` (what the app emitted, planted secrets included) and `recipe.jsonl` (after the recipe). The runs include:
+The tests run on real spans. `fixtures/adk` and `fixtures/strands` hold JSONL captured through the recipe collector from Google ADK 2.13.0 and Strands Agents 1.63.0, driven by stub models, so no API key is needed. `fixtures/generate/` regenerates them. Each fixture has `raw.jsonl` (what the app emitted, planted secrets included) and `recipe.jsonl` (after the recipe; refreshed for the current recipe by replaying `raw.jsonl` through it). The runs include:
 - parallel tool calls in one model turn;
 - sub-agent fan-out (ADK `ParallelAgent`, ADK `AgentTool`, a Strands agent called from a tool);
 - a failing tool.
@@ -180,6 +187,8 @@ What the tests check:
 - every event is valid against the published schema, closed to unknown fields;
 - every event uses only fields the SDK itself sends (its real POST, caught with respx), with the same JSON types;
 - planted API keys, tool arguments, exception messages and status messages never reach the wire, the logs or the state file;
+- the paths that could bill a tool run twice past Revenium's 24-hour window (an append mid-read taken for a truncation, a requeue, a crash after the POST, `once` mode), each against a fake Revenium that forgets a key after 24 hours; and the ones that would bill it wrong (span times out of range, a tool name cut to its first word) (`tests/test_double_billing.py`);
+- hostile input and state (`tests/test_hardening.py`): a deep parent chain, sentences and card numbers in names, rows planted in the outbox, the state file's mode and symlinks, an oversized line, the span table cap, a FIFO as input, and the collector recipe's allow-list against Revenium's documented attributes;
 - one event per tool run, through a retried export, a full replay, a lost state file (deduplicated by a fake Revenium with the documented idempotency rules), a 503 retry, a crash mid-line and a crash between the POST and the sent mark;
 - a poison event (5xx forever, a timeout, or a 4xx) doesn't stop the events behind it; a rejected event is dead-lettered with its status and logged by key only; a transient failure backs off and is stored exactly once; an outage or a 429 pauses sending; dead letters show in the CLI and can be requeued;
 - a new line only re-checks the pending tool spans of its own traces;
