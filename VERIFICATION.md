@@ -7,22 +7,18 @@ Each tool span is billed exactly once: no misses and no doubles, across crashes,
 
 ## Status of this commit
 
-Each check names the commit it ran on. A check that ran on an earlier commit is marked as such.
+Each check names the commit it ran on. This commit changes only tests and docs relative to d01cdfc: its `src/` and `pyproject.toml` are byte-identical, so the runtime checks on d01cdfc apply to the code here.
 
-- **On this commit:**
-  - the suite (321 tests + 1 known-limit xfail);
-  - the property test (2,000 runs × 60 steps);
-  - blind code review, 7 rounds on the fixes in this commit; the last round found nothing at confidence ≥80 that loses or double-bills.
-- **On the previous commit (61c21bf):**
-  - mutation testing, 2,855 mutants in parallel sandboxes, 76.2% killed. No bugs; the meaningful survivors became `tests/test_gaps_mutation.py`.
-- **Pending on this commit:**
-  - a fresh mutation run;
-  - a chaos soak with file rotation;
-  - a load run;
-  - a Claude Security plugin scan.
+- **On this commit:** the suite (see the count under What ran) and the docs check.
+- **On d01cdfc (the same runtime code):**
+  - the property test (2,000 runs × 60 steps, clean);
+  - a live load run: 4,654 tool spans, every one billed exactly once;
+  - mutation testing: 2,964 mutants in 6 parallel sandboxes, 77.4% killed, no bugs. The meaningful survivors became tests in this commit (the proxy path's results, the backoff reset, SIGTERM stopping `once`, two sender edge cases), each checked against the mutant it targets.
+  - blind code review: 7 rounds on the fixes; the last found nothing at confidence ≥80 that loses or double-bills.
+- **Pending:** a 3-hour chaos soak with file rotation (running on d01cdfc), and a Claude Security plugin scan.
 
 ## What ran
-- **Unit and regression suite:** 321 tests, plus one marking the documented rotation limit (one more runs with the Revenium SDK installed). The fake Revenium models key expiry, replay and the 24h window, so the double-billing tests can fail.
+- **Unit and regression suite:** 330 tests, plus one marking the documented rotation limit (one more runs with the Revenium SDK installed). The fake Revenium models key expiry, replay and the 24h window, so the double-billing tests can fail.
 - **Model-based property test** (`tests/test_billed_once_property.py`, Hypothesis stateful): random interleavings of span writes, rotation, truncation, SIGKILL, restart, clock jumps and server faults, checked against a ledger. It found 5 bugs, which are fixed. On the current code: 2,000 runs of 60 steps each, clean (about 64k runs were clean on earlier commits).
 - **Mutation testing:** 2,513 mutants on an earlier commit (41e314d), then 2,855 on 61c21bf (76.2% killed; sender.py 58% because no test ran the HTTPS or proxy path). The survivors became the tests in `tests/test_gaps_*.py`, including HTTPS with a real TLS handshake, the proxy fallback and the per-address connect timeout.
 - **Live soak against real Revenium** (41e314d): 5 hours, 2,127 tool spans. Chaos included 9 SIGKILLs, a SIGTERM, a 10-minute outage and a collector restart. Every span was reconciled against Revenium line items by transactionId: **2,127 billed exactly once, 0 missing, 0 doubles, 0 dead-letter.** Per-tool analytics (count, success rate, latency) matched the ledger.
