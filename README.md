@@ -87,7 +87,7 @@ Five transient failures in a row read as an outage, not a bad event, and pause t
 - Every event is checked locally before it is sent: the published schema's fields and types, the required `toolId` and `timestamp`, the `agenticJobId` pattern, an explicit `success`, and a UUID `transactionId` that equals the `Idempotency-Key`. Each is also checked against what the bridge itself builds: no `costUsd`, `subscriberCredential` or `workflowId`, identifiers where it writes identifiers, names where it writes names, and nothing in `usageMetadata` but its five ids. A row put in the outbox by anything else fails here. An event that fails is never sent. It goes to the dead-letter table with reason `invalid`, so a bad body can't put the key into that cooldown.
 
 An event also goes to the dead-letter table when:
-- it is still failing transiently 23 hours after it was queued (reason `retry_window_expired`). Revenium deduplicates a resend under the same key for 24 hours, so retrying past that could store a second event if an earlier attempt landed unseen. The bridge stops an hour short because it measures the window on the host's clock: after a clock stepped back by NTP or a VM restore, or a slow last POST, a resend still lands inside Revenium's 24 hours. The window is checked when a pass starts and again just before each POST, so a long pass can't carry an event past it. This holds in `once` mode too, and for an attempt cut off by a crash. A `3xx`, `401`, `403` or `404` stores nothing, so it doesn't start the window;
+- it is still failing transiently 23 hours after it was queued (reason `retry_window_expired`). Revenium deduplicates a resend under the same key for 24 hours, so retrying past that could store a second event if an earlier attempt landed unseen. The bridge stops an hour short because it measures the window on the host's clock: after a clock stepped back by NTP or a VM restore, or a slow last POST, a resend still lands inside Revenium's 24 hours. The window is checked when a pass starts and again just before each POST, so a long pass can't carry an event past it. This holds in `once` mode too, and for an attempt cut off by a crash. A `3xx`, `401`, `403` or `404` stores nothing, so it doesn't start the window and doesn't count as an attempt;
 - the outbox holds more than 100,000 unsent events (reason `outbox_full`, oldest first);
 - it fails the local check before sending (reason `invalid`) or its `toolId` looks per-call (reason `dynamic_tool_id`). Neither was ever sent.
 
@@ -215,6 +215,8 @@ HYPOTHESIS_PROFILE=long RTEB_PROP_EXAMPLES=20000 uv run --extra test pytest -q t
 ```
 
 A campaign of three seeds of 20,000 examples at 60 steps each made about 64,000 stateful runs, with about 105,000 crashes, and found nothing.
+
+The suite was also put through mutation testing with mutmut: it kills about 80% of 2,513 mutants, and nearly all the survivors are equivalent or only change log and help text. The tests written from that pass are in `tests/test_gaps_*.py`.
 
 ## License
 

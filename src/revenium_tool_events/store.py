@@ -278,9 +278,6 @@ class Store:
         """After an endpoint-wide refusal (3xx, 401, 403, 404): nothing was stored, so the POST doesn't count."""
         self.db.execute("UPDATE outbox SET next_attempt=0 WHERE transaction_id=?", (transaction_id,))
 
-    def bump_attempt(self, transaction_id: str) -> None:
-        self.db.execute("UPDATE outbox SET attempts=attempts+1 WHERE transaction_id=?", (transaction_id,))
-
     def dead_letter(self, transaction_id: str, status: int, code: str, reason: str, now: float) -> None:
         """Move one event, just refused by Revenium, out of the send path into the dead-letter table."""
         self._move_to_dead_letter("transaction_id=?", (transaction_id,), status, code, reason, now, attempted=1)

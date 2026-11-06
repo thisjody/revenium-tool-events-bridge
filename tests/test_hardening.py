@@ -187,7 +187,12 @@ def test_an_input_that_is_not_a_regular_file_is_refused(tmp_path):
     if t.is_alive():  # blocked opening the FIFO: release it so the test can end
         os.close(os.open(fifo, os.O_WRONLY | os.O_NONBLOCK))
         t.join(5)
+        pytest.fail("opening a FIFO blocked the bridge")
     assert outcome and isinstance(outcome[0], OSError) and "not a regular file" in str(outcome[0])
+    # A regular file put in its place later is read.
+    os.remove(fifo)
+    fifo.write_bytes(S.line(S.agent("a" * 16, ""), S.tool("b" * 16, "a" * 16, "lookup")))
+    assert bridge.process_file(str(fifo)) == 1
 
 
 # -- the collector recipe ----------------------------------------------------------------

@@ -371,8 +371,8 @@ class Bridge:
                         return counts
                 elif result.outcome == HALT:
                     # The endpoint or the key is wrong for every event, not this one: hold them all.
-                    # Nothing was stored, so this POST doesn't start the retry window.
-                    self.store.bump_attempt(tid)
+                    # Nothing was stored, so this POST doesn't start the retry window and doesn't
+                    # count as an attempt: a requeue later must not take it for one that may have landed.
                     if marked:
                         self.store.unmark_attempted(tid)
                     log.error("Revenium refused the request (HTTP %s); holding the outbox", result.status)

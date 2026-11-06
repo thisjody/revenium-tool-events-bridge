@@ -206,6 +206,21 @@ def test_a_refused_key_does_not_start_the_window(tmp_path, now):
     assert len(sender.sends) == 2 and bridge.store.counts().get("sent") == 1
 
 
+def test_a_refused_key_then_outbox_full_is_still_requeued_after_the_window(tmp_path, now):
+    """A 401 stores nothing. An event refused that way and then dropped from a full outbox
+    was never stored, so requeue sends it a day later without --force."""
+    sender = Script([(HALT, 401)])
+    bridge, src = _bridge(tmp_path, sender, now, Config(max_outbox=1), lines=(_line(1), _line(2)))
+    bridge.process_file(src); bridge.flush()  # the first event is refused; both stay queued
+    bridge.tick()                             # over the cap: the oldest, the refused one, is dead-lettered
+    (row,) = bridge.store.dead_letters()
+    assert row["reason"] == "outbox_full"
+    now[0] += 2 * DAY
+    assert bridge.store.requeue(None, now[0]) == (1, [])
+    bridge.flush()
+    assert len(sender.sends) == 3 and bridge.store.counts()["sent"] == 2
+
+
 # -- a long flush ----------------------------------------------------------------
 def test_a_long_flush_does_not_send_past_the_window(tmp_path, now, revenium_24h):
     """The window is checked again right before each POST, not only when the flush starts."""
