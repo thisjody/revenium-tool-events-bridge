@@ -99,7 +99,7 @@ verification/harness/prepare.sh soak1 14391 "$H/soak1"          # NAME PORT DEST
 
 `NAME` is 2 to 24 lowercase letters and digits, starting with a letter. It becomes the tool prefix (`soak1_lookup`, `soak1_search`, `soak1_fetch`, `soak1_compute`, `soak1_write`, `soak1_delegate`). The reconciliation counts only rows with that prefix, so pick a name no real tool in the team starts with. `PORT` is the collector's OTLP/HTTP port on 127.0.0.1. `prepare.sh` copies `git archive <ref> src`, so it tests a **commit**: uncommitted changes are not in the instance. It refuses if `DEST` exists. It also checks that the harness's transactionId namespace equals the bridge's `TOOL_EVENT_NAMESPACE`, and the supervisor checks this again at start.
 
-### Rehearse first (7 minutes of spans, about 15 minutes in all)
+### Rehearse first (7 minutes of spans, about 15 to 20 minutes in all)
 
 ```bash
 set -euo pipefail
@@ -126,7 +126,7 @@ printf '%s\n%s\n' "$MK" "$RK" | "$H/venv/bin/python" -I "$H/soak3/tools/supervis
 | profile | spans for | then | wall time, about | chaos |
 |---|---|---|---|---|
 | `smoke` | 180 s | settle 60 s, pulls at +60 s and +150 s | 7 min | one SIGKILL |
-| `rehearse` | 420 s | settle 90 s, pulls at +60 s and +150 s | 13 min | kill, kill_mid_send, term, outage (45 s), collector_restart, kill; forced quiet 60 s at t+330 s |
+| `rehearse` | 420 s | settle 90 s, pulls at +60 s and +150 s | 15 to 20 min | kill, kill_mid_send, term, outage (45 s), collector_restart, kill; forced quiet 60 s at t+330 s |
 | `hour` | 3,600 s | settle 1,200 s, pulls at +120 s and +720 s | 1 h 45 min | kill, kill_mid_send, term, outage (600 s), collector_restart, kill, kill |
 | `full` | 10,800 s | settle 1,200 s, pulls at +120 s and +720 s | 3 h 40 min | kill_mid_send, term, outage (600 s), collector_restart, 6 kills at seeded times (0.5 to 30 s down); forced quiet 25 min at t+6,800 s |
 

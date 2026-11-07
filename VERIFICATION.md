@@ -18,7 +18,7 @@ The runtime code under test is d9d6beb's. The commits after it touch only tests,
 | Claude Security plugin scan, medium, of `src/`, `collector/otel-collector.yaml`, `fixtures/generate/make_collector_config.py` | eda87ab and d9d6beb | 0 findings on either. Candidates the panel rejected are listed in each report. Each scan ran on a wrapper commit holding `git archive` of the sha, so the reports name the wrapper's revision (c3bd98d for eda87ab, 59cbe13 for d9d6beb). The wrapper commits aren't in this repo; the mapping comes from our job records | [eda87ab](verification/results/security-eda87ab/CLAUDE-SECURITY-RESULTS.md), [d9d6beb](verification/results/security-d9d6beb/CLAUDE-SECURITY-RESULTS.md) |
 | Blind code review | eda87ab, the fix diff, the test diff | eda87ab: the two defects below. The fix diff and the test diff: nothing that double-bills or loses a bill | [reviews](verification/results/reviews/RESULT.md) |
 | 3-hour chaos soak against real Revenium (`full`) | d9d6beb | **2,644 / 2,644 billed exactly once.** 0 missing, 0 twice, 0 wrong values, 0 extras, 0 dead-letter, no planned chaos skipped | [soak5a](verification/results/soak-soak5a/RESULT.md) |
-| Two 1-hour chaos soaks, different seeds and schedules, run alongside (`hour`) | d9d6beb | soak5b: 1,033 / 1,036, where the other 3 were upstream loss (below). soak5c: 1,259 / 1,259 | [soak5b](verification/results/soak-soak5b/RESULT.md), [soak5c](verification/results/soak-soak5c/RESULT.md) |
+| Two 1-hour chaos soaks, chaos schedules 150 s apart, run alongside (`hour`) | d9d6beb | soak5b: 1,033 / 1,036, where the other 3 were upstream loss (below). soak5c: 1,259 / 1,259 | [soak5b](verification/results/soak-soak5b/RESULT.md), [soak5c](verification/results/soak-soak5c/RESULT.md) |
 | Load to saturation against real Revenium, run alongside the soaks | d9d6beb | **4,654 / 4,654 billed exactly once**, steps of 5, 10 and 20 events/s. Saturated at 20/s: one bridge sustained a median of 14.2/s (max 15.0); POST p50 63 ms, p99 120 ms, max 293 ms; 0 POSTs over 2.9 s; 0 429s. SIGTERM with a 286-event backlog exited in 0.06 s | [throughput](verification/results/load-load5/RESULT.load.md), [reconcile](verification/results/load-load5/RESULT.md) |
 | `verification/RUNNING.md` (as of a90348d) followed as written, from a fresh clone | a90348d. The harness code is unchanged since; RUNNING.md was corrected after | the harness's own tests pass (47), and its 7-minute rehearsal billed 474 / 481 exactly once, with 7 upstream loss | [walkthrough](verification/results/runningmd-a90348d/RESULT.md), [clean1](verification/results/soak-clean1/RESULT.md) |
 
@@ -31,7 +31,7 @@ soak5a, soak5b and soak5c ran the soak harness as it stood before it was package
 A real OpenTelemetry Python SDK app emits tool spans to a local `otelcol-contrib`, which writes them to files the bridge reads. The bridge posts to `api.revenium.ai` with a real metering key. A supervisor runs a chaos schedule against it and then reconciles one-for-one: every tool span the app emitted, matched by `transactionId` against Revenium's own line items (read key, GETs only), then compared per tool against Revenium's analytics. `durationMs` and `success` aren't in the line items, so they're checked per event against what the bridge sent.
 
 The chaos in soak5a, soak5b and soak5c (the rehearsals compress it: a 45-second outage, no rotation):
-- SIGKILL, including just after a POST returns and before it's marked sent;
+- SIGKILL, including one aimed at the moment a POST returns, before it's marked sent;
 - SIGTERM, including under a backlog of up to 168 events (exit in 0.06 to 0.67 s);
 - a 10-minute outage: the bridge is SIGKILLed and kept down for 10 minutes while spans keep arriving, then restarted and SIGTERMed under the backlog;
 - collector restarts;
@@ -45,11 +45,11 @@ A run FAILs if any span that reached the collector isn't billed exactly once, if
 When the collector restarts, the app's exporter can drop spans before the collector ever sees them. With `opentelemetry-exporter-otlp-proto-http` 1.38.0 and SDK defaults, a refused connection is retried once, at once (backoff applies only to 429/502/503/504), and then the batch is dropped. Those tool calls are never billed by anything.
 
 Measured here:
-- **7 of 481** tool spans in a collector restart of about 3 s, twice, in two runs of the same `rehearse` profile (its seed is fixed at 7): [soak5r3](verification/results/soak-soak5r3/run.log) on eda87ab (down 18:47:36 to 18:47:39) and [clean1](verification/results/soak-clean1/run.log) on a90348d (down 22:13:46 to 22:13:49);
+- **7 of 481** tool spans in a collector restart of about 3 s, twice, in two runs with the same `rehearse` chaos schedule (clean1's run log records seed 7; soak5r3's records none): [soak5r3](verification/results/soak-soak5r3/run.log) on eda87ab (down 18:47:36 to 18:47:39) and [clean1](verification/results/soak-clean1/run.log) on a90348d (down 22:13:46 to 22:13:49);
 - **3 of 1,036** in a restart of about 4 s in soak5b;
 - **0** in the 3-hour soak and the other 1-hour soak.
 
-An [independent check](verification/results/reviews/UPSTREAM_LOSS_CHECK.md) of the first 7, done from the raw data by a fresh reviewer agent that hadn't seen our explanation, found them in two failed export batches inside the collector's down window. None of them was in any collector file, in the bridge's state, or at Revenium.
+An [independent check](verification/results/reviews/UPSTREAM_LOSS_CHECK.md) of the first 7, done from the raw data by a reviewer who wasn't given our explanation, found them in two failed export batches inside the collector's down window. None of them was in any collector file, in the bridge's state, or at Revenium.
 
 The soaks report these separately ("upstream loss") and don't count them against the bridge. We changed that rule after a run failed under the old one, and we're saying so here: the rule was changed after seeing a result, and the check above is what we based it on.
 
