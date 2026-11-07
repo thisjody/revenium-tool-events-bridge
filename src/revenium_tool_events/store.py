@@ -66,7 +66,7 @@ _OUTBOX_COLUMNS = {
     # When the first POST that could have reached Revenium was made: its 24-hour
     # idempotency window, and so the bridge's retry window, starts there. 0 = none
     # recorded, either never attempted (next_attempt is 0 too) or attempted under a
-    # version that didn't record it; window_start then falls back to `created`.
+    # version that didn't record it; _WINDOW_START (and requeue) then fall back to `created`.
     "first_attempt": "REAL NOT NULL DEFAULT 0",
 }
 # Added with first_attempt: a dead-lettered event keeps its window for requeue.
