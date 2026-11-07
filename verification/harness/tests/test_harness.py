@@ -107,14 +107,18 @@ def test_cleanup_escalates_to_sigkill(tmp_path, monkeypatch):
 
 def test_shutdown_waits_for_other_soaks(tmp_path, monkeypatch):
     sup, root = load(tmp_path, monkeypatch)
-    other = subprocess.Popen(["bash", "-c", "exec -a 'python3 -I /x/soak5z/tools/supervisor.py --profile full' sleep 30"])
+    # The default pattern sees any supervisor on the host, so a real soak running beside the tests would make a
+    # "no other soak" check fail. The not-running half looks for this test's own fake path only.
+    fake = f"/x/{os.getpid()}soak5z/tools/supervisor.py"
+    other = subprocess.Popen(["bash", "-c", f"exec -a 'python3 -I {fake} --profile full' sleep 30"])
     try:
         time.sleep(0.3)
         assert sup.other_soaks_running() is True
+        assert sup.other_soaks_running(pattern=fake.replace(".py", "[.]py")) is True
     finally:
         other.kill()
         other.wait()
-    assert sup.other_soaks_running() is False
+    assert sup.other_soaks_running(pattern=fake.replace(".py", "[.]py")) is False
 
 
 def test_every_profile_powers_off_and_hour_profile_has_every_chaos_kind(tmp_path, monkeypatch):

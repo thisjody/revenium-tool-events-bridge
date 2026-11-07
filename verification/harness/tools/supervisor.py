@@ -148,9 +148,14 @@ def cleanup_children(log, grace_s=30):
         log.event("children_cleaned", n=len(live), pids=[p.pid for p in live])
 
 
-def other_soaks_running():
-    """True while another harness supervisor (soak or load, any instance) is alive on this host."""
-    r = subprocess.run(["pgrep", "-f", "tools/(load_)?supervisor[.]py"], capture_output=True, text=True)
+SUPERVISOR_PATTERN = "tools/(load_)?supervisor[.]py"
+
+
+def other_soaks_running(pattern=SUPERVISOR_PATTERN):
+    """True while another harness supervisor (soak or load, any instance) is alive on this host.
+    `pattern` (a pgrep -f regex) exists so tests can look for their own fake process only: a real soak on the same
+    machine must not make a test fail."""
+    r = subprocess.run(["pgrep", "-f", pattern], capture_output=True, text=True)
     pids = {int(x) for x in r.stdout.split()} - {os.getpid()}
     return bool(pids)
 
