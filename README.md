@@ -120,6 +120,8 @@ The bridge sends no model calls, so it never double-counts completions an SDK or
 - It reads OTLP/JSON lines from a file. It is not an OTLP receiver or a collector component.
 - `once` mode sends every pending tool span when it finishes, so a tool whose agent span hasn't been written yet goes unattributed. Use `tail` for live input.
 - It trusts its input. Any local process that can post to the collector's loopback receiver can create tool events.
+- It bills only what reaches the collector. A span the app fails to export is never billed. With `opentelemetry-exporter-otlp-proto-http` 1.38.0 (SDK defaults), a refused connection is retried once at once, not with backoff, so a batch exported while the collector restarts is dropped by the app. In a soak, a 3-second collector restart lost 7 of 481 tool spans this way, before the bridge.
+- Its state file only moves forward. Once this version has opened a state file, an older version can't start on it. Keep a copy of the file before an upgrade if you may need to roll back.
 
 ## Use
 

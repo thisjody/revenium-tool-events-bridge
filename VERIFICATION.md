@@ -38,6 +38,11 @@ The first published version (9e5eaf6, 11/4) had double-billing paths: restarts a
 - **Security review** (ad-hoc reviewers, on an earlier commit, 9e5eaf6) of input handling, state files and the collector recipe. Its findings are fixed: state DB 0600 + O_NOFOLLOW, line and table caps, strict attribute allow-list. A scan of the current code with the Claude Security plugin is listed under Not covered until it has run.
 
 ## Not covered
+- **Spans lost before the collector.** The bridge bills what the collector writes. In a soak on eda87ab, a 3-second collector restart lost 7 of 481 tool spans in the app's own OTLP/HTTP exporter (`opentelemetry-exporter-otlp-proto-http` 1.38.0 retries a refused connection once, at once). Those were never billed. The soaks count such spans separately, as upstream loss, and not as bridge misses.
+- **Whether Revenium starts its 24-hour idempotency window on a refused request** (3xx, 401, 403, 404). The bridge assumes it doesn't, and starts its own window at the first POST that wasn't refused that way. This is not verified against Revenium.
+- **An event held more than about 29 days before its first send.** Its key's 30-day duplicate guard is dated from when it was queued, so a late duplicate could be sent again.
+- **Downgrade.** A state file opened by this version can't be opened by an older one.
+- **One timing-sensitive test** (`test_an_interim_1xx_answer_does_not_desync_the_connection`) has failed once in a full run under load, on this code and on the code before it, and passed on its own.
 - **A scan with the Claude Security plugin** of the current code (pending).
 - **Throughput beyond one sender.** Sends are sequential, so one bridge tops out near 15 events/s and Revenium's 100 requests/s per key can't be reached from one instance. 429 and Retry-After handling is tested only against the fake Revenium.
 - **Two collector rotations between two reads of the input** (inside one POST, or during one long read of a very large file) would skip the middle file. A test marks this as a known limit; the shipped recipe rotates every 100 MB.
