@@ -181,7 +181,7 @@ They were exported in tiny batches, so tool spans arrive before the agent spans 
 
 ```bash
 uv run --extra test pytest -q                                            # the suite
-uv run --extra test --with revenium-python-sdk --with respx pytest -q    # plus parity with Revenium's own SDK
+uv run --extra test --with revenium-python-sdk --with respx python -m pytest -q    # plus parity with Revenium's own SDK (4 more tests)
 ```
 
 What the tests check:
@@ -217,7 +217,7 @@ HYPOTHESIS_PROFILE=long RTEB_PROP_EXAMPLES=20000 uv run --extra test pytest -q t
 
 A campaign of three seeds of 20,000 examples at 60 steps each made about 64,000 stateful runs, with about 105,000 crashes, and found nothing.
 
-The suite was also put through mutation testing with mutmut: it kills about 80% of 2,513 mutants, and nearly all the survivors are equivalent or only change log and help text. The tests written from that pass are in `tests/test_gaps_*.py`.
+The suite was also put through mutation testing with mutmut, three times; the latest run killed 77.4% of 2,964 mutants, and the meaningful survivors became tests. See [VERIFICATION.md](VERIFICATION.md) for each run. The tests written from that pass are in `tests/test_gaps_*.py`.
 
 ## License
 
