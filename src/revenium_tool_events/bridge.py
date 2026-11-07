@@ -136,13 +136,15 @@ class Bridge:
         self._next_slot = 0.0
 
     # -- attribution ------------------------------------------------------
-    def _resolve(self, tool: Span):
+    def _resolve(self, tool: Span, waited: bool = False):
         """(agent, job, org, product) for a tool span, or _WAIT if an ancestor is missing.
 
         Walks up to and including the nearest ``invoke_agent`` span, taking the
         first job, organization and product found on the way. The agent is the
         tool span's own agent name if it has one, else that ``invoke_agent``
-        span's. A span that names its agent never waits.
+        span's. A span that names its agent still waits for its ancestors, which
+        may carry the job, organization and product; once its wait is over
+        (``waited``), it keeps its name and what the walk found before the gap.
         """
         a, r = tool.attrs, tool.resource
         explicit = a.get("revenium.agent.name") or a.get("gen_ai.agent.name")
@@ -155,7 +157,7 @@ class Bridge:
             seen.add(cur)
             row = self.store.get_span(tool.trace_id, cur)
             if row is None:
-                if explicit:
+                if explicit and waited:
                     break
                 return _WAIT
             parent, op, p_agent, p_job, p_org, p_product = row
@@ -201,8 +203,10 @@ class Bridge:
             if resolved is _WAIT:
                 if not final and now - first_seen < self.config.max_wait_seconds:
                     continue
-                log.info("tool span %s: agent span never arrived; sending unattributed", tool.span_id)
-                resolved = self._fallback(tool)
+                log.info("tool span %s: an ancestor span never arrived; sending with what is known", tool.span_id)
+                resolved = self._resolve(tool, waited=True)
+                if resolved is _WAIT:
+                    resolved = self._fallback(tool)
             agent, job, org, product = resolved
             try:
                 event = build_event(tool, agent=agent, job_id=job, organization=org, product=product)
