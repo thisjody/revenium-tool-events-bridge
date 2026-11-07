@@ -9,6 +9,7 @@ billed, a second time.
 
 import json
 import logging
+import sqlite3
 from collections import Counter
 
 import pytest
@@ -332,3 +333,165 @@ def test_force_inside_the_window_keeps_the_window(tmp_path, now, revenium_24h):
     bridge.tick(); bridge.flush()
     assert len(revenium_24h.billed) == 1
     assert bridge.store.dead_letters()[0]["reason"] == "retry_window_expired"
+
+
+# -- the retry window starts at the first POST that could reach Revenium, not at queueing ----
+# Revenium's 24 hours start when it first stores a key, and nothing can be stored before the
+# first POST. An event queued long before its first real attempt (a refused key fixed a day
+# later, or a backlog older than the window) still has its whole window: a transient failure
+# then must be retried, not dead-lettered, or the tool run is never billed.
+def test_a_transient_failure_after_a_day_of_refused_key_is_still_retried(tmp_path, now, revenium_24h):
+    sender = Script([(HALT, 401)])
+    bridge, src = _bridge(tmp_path, sender, now)
+    bridge.process_file(src); bridge.flush()     # queued and refused at t=1000: nothing stored
+    now[0] += DAY + 3600                          # the key is fixed a day later
+    sender.outcomes = [(RETRY, 503)]
+    bridge.tick(); bridge.flush()                 # the first POST Revenium could have stored: a 503
+    now[0] += 60
+    bridge.tick(); bridge.flush()
+    assert len(sender.sends) == 3 and bridge.store.counts().get("sent") == 1
+    assert bridge.store.dead_letters() == []
+
+
+def test_a_backlog_older_than_the_window_is_retried_after_its_first_transient_failure(tmp_path, now):
+    sender = Script([(RETRY, 503)])
+    bridge, src = _bridge(tmp_path, None, now)
+    bridge.process_file(src)                      # queued at t=1000; nothing sends it yet
+    bridge.sender = sender
+    now[0] += DAY + 3600
+    bridge.tick(); bridge.flush()                 # first POST, a day later: a 503
+    now[0] += 60
+    bridge.tick(); bridge.flush()
+    assert len(sender.sends) == 2 and bridge.store.counts().get("sent") == 1
+    assert bridge.store.dead_letters() == []
+
+
+def test_the_window_runs_from_the_first_post_after_a_refused_key(tmp_path, now):
+    """A 401 is un-marked, so it starts nothing; the window starts at the 503 an hour later."""
+    sender = Script([(HALT, 401)])
+    bridge, src = _bridge(tmp_path, sender, now)
+    bridge.process_file(src); bridge.flush()      # t=1000: refused, nothing stored
+    now[0] += 3600
+    sender.outcomes = [(RETRY, 503)]
+    bridge.flush()                                # t=4600: the first POST that could land
+    now[0] = 1000.0 + 23 * 3600 + 1800            # 23.5h after queueing, 22.5h after the 503
+    bridge.tick(); bridge.flush()
+    assert bridge.store.counts().get("sent") == 1 and bridge.store.dead_letters() == []
+
+
+def test_the_window_still_expires_23_hours_after_the_first_post(tmp_path, now, revenium_24h):
+    bridge, src = _bridge(tmp_path, None, now)
+    bridge.process_file(src)                      # queued at t=1000
+    now[0] += 2 * DAY
+    first = now[0]
+    bridge.sender = LostAnswer(http_sender(revenium_24h))
+    bridge.flush()                                # stored at `first`; the bridge saw a timeout
+    now[0] = first + DAY + 600                    # Revenium has forgotten the key
+    bridge.tick(); bridge.flush()
+    assert len(revenium_24h.billed) == 1
+    assert bridge.store.dead_letters()[0]["reason"] == "retry_window_expired"
+
+
+def test_a_crash_cut_first_post_dates_the_window_from_that_post(tmp_path, now, revenium_24h):
+    """The first-attempt time is written before the POST, so a kill after Revenium stores
+    the event still expires on time after restart, and a restart inside the window resends."""
+    inner = http_sender(revenium_24h)
+
+    class KilledAfterPost:
+        def send(self, tid, body):
+            inner.send(tid, body)
+            raise KeyboardInterrupt
+
+    bridge, src = _bridge(tmp_path, None, now)
+    bridge.process_file(src)                      # queued at t=1000
+    now[0] += 2 * DAY
+    first = now[0]
+    bridge.sender = KilledAfterPost()
+    with pytest.raises(KeyboardInterrupt):
+        bridge.flush()                            # stored at `first`, then the process dies
+    bridge.store.close()
+
+    now[0] = first + 3600                         # back inside the window: resent, deduplicated
+    restarted, _ = _bridge(tmp_path, http_sender(revenium_24h), now)
+    restarted.process_file(src); restarted.tick(); restarted.flush()
+    assert restarted.store.counts().get("sent") == 1 and restarted.store.dead_letters() == []
+    assert len(revenium_24h.billed) == 1
+
+
+def test_requeue_measures_the_window_from_the_first_post(tmp_path, now, revenium_24h):
+    """An event queued two days before its first POST, which then timed out and was dropped
+    from a full outbox, is still inside its window an hour later: requeue sends it."""
+    bridge, src = _bridge(tmp_path, None, now, Config(max_outbox=0))
+    bridge.process_file(src)                      # queued at t=1000
+    now[0] += 2 * DAY
+    bridge.sender = LostAnswer(http_sender(revenium_24h))
+    bridge.flush(); bridge.tick()                 # stored, the bridge saw a timeout; outbox_full
+    now[0] += 3600
+    assert bridge.store.requeue(None, now[0]) == (1, [])
+    bridge.config.max_outbox = 100
+    bridge.flush()
+    assert len(revenium_24h.billed) == 1 and bridge.store.counts().get("sent") == 1
+
+
+def test_requeue_still_refuses_23_hours_after_the_first_post(tmp_path, now, revenium_24h):
+    bridge, src = _bridge(tmp_path, None, now, Config(max_outbox=0))
+    bridge.process_file(src)
+    now[0] += 2 * DAY
+    first = now[0]
+    bridge.sender = LostAnswer(http_sender(revenium_24h))
+    bridge.flush(); bridge.tick()
+    now[0] = first + DAY + 600
+    n, refused = bridge.store.requeue(None, now[0])
+    assert (n, len(refused)) == (0, 1)
+
+
+# -- a state file from before the first-attempt time was recorded ------------------------
+def _old_state(db, rows, dead=()):
+    """A state file as eda87ab left it: outbox and dead_letter without a first-attempt column."""
+    con = sqlite3.connect(db)
+    con.executescript("""
+        CREATE TABLE outbox (transaction_id TEXT PRIMARY KEY, body TEXT NOT NULL,
+          state TEXT NOT NULL DEFAULT 'ready', attempts INTEGER NOT NULL DEFAULT 0, created REAL NOT NULL,
+          next_attempt REAL NOT NULL DEFAULT 0, last_status INTEGER NOT NULL DEFAULT 0,
+          last_code TEXT NOT NULL DEFAULT '');
+        CREATE TABLE dead_letter (
+          transaction_id TEXT PRIMARY KEY, body TEXT NOT NULL,
+          status INTEGER NOT NULL, code TEXT NOT NULL, reason TEXT NOT NULL,
+          attempts INTEGER NOT NULL, created REAL NOT NULL, dead_at REAL NOT NULL);
+    """)
+    con.executemany("INSERT INTO outbox VALUES (?,?,'ready',?,?,?,503,'')", rows)
+    con.executemany("INSERT INTO dead_letter VALUES (?,?,?,'',?,?,?,?)", dead)
+    con.commit(); con.close()
+
+
+def _body(tid):
+    return json.dumps({"transactionId": tid, "toolId": "x", "operation": "execute", "durationMs": 1,
+                       "success": True, "timestamp": "2025-11-01T12:00:00.000Z"})
+
+
+def test_an_old_attempted_row_keeps_the_window_from_when_it_was_queued(tmp_path, now):
+    """No first-attempt time recorded: the window falls back to `created`, never to 'never expires'."""
+    db = tmp_path / "s.db"
+    tid, fresh = "0" * 8 + "-0000-4000-8000-" + "0" * 12, "1" * 8 + "-1111-4111-8111-" + "1" * 12
+    _old_state(db, [(tid, _body(tid), 1, 1000.0, 1001.0),       # attempted, a 503
+                    (fresh, _body(fresh), 0, 1000.0, 0.0)])     # queued, never attempted
+    store = Store(str(db))
+    sender = Script([(RETRY, 503)])
+    bridge = Bridge(store, sender, Config(), clock=lambda: now[0])
+    now[0] = 1000.0 + DAY
+    bridge.tick(); bridge.flush()
+    (row,) = store.dead_letters()
+    assert row["transactionId"] == tid and row["reason"] == "retry_window_expired"
+    assert sender.sends == [fresh]                # never attempted: its window starts at this POST
+    now[0] += 60
+    bridge.flush()
+    assert sender.sends == [fresh, fresh] and store.counts().get("sent") == 1
+
+
+def test_an_old_dead_letter_row_keeps_the_requeue_refusal_from_when_it_was_queued(tmp_path, now):
+    db = tmp_path / "s.db"
+    tid = "2" * 8 + "-2222-4222-8222-" + "2" * 12
+    _old_state(db, [], dead=[(tid, _body(tid), 503, "retry_window_expired", 1, 1000.0, 1000.0 + DAY)])
+    store = Store(str(db))
+    assert store.requeue(None, 1000.0 + DAY + 60) == (0, [tid])
+    assert store.requeue(None, 1000.0 + 3600) == (1, [])   # inside the window from `created`: allowed
