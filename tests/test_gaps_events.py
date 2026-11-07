@@ -100,14 +100,18 @@ def test_revenium_agent_name_on_the_agent_span_is_used(tmp_path):
     assert one_event([S.line(agent, S.tool(B, A, "lookup"))], tmp_path)["agent"] == "Billing Bot"
 
 
-def test_revenium_agent_name_on_the_tool_span_wins_and_never_waits(tmp_path):
+def test_revenium_agent_name_on_the_tool_span_wins_after_waiting_for_its_ancestors(tmp_path):
     tool = S.tool(B, "f" * 16, "lookup", attrs={"revenium.agent.name": "Billing Bot"})
     src = tmp_path / "in.jsonl"
     src.write_bytes(S.line(tool))
+    now = [1000.0]
     sender = RecordingSender()
-    bridge = Bridge(Store(str(tmp_path / "s.db")), sender)
-    bridge.process_file(str(src))           # no drain: an explicit agent is released at once
+    bridge = Bridge(Store(str(tmp_path / "s.db")), sender, clock=lambda: now[0])
+    bridge.process_file(str(src))           # its parent may still carry the job: it waits like any tool
     bridge.flush()
+    assert sender.sends == []
+    now[0] += Config().max_wait_seconds + 1
+    bridge.tick(); bridge.flush()
     assert [e["agent"] for e in sender.events()] == ["Billing Bot"]
 
 
