@@ -1,0 +1,42 @@
+{
+  "provenance": "workflows/scan.js",
+  "candidates": 1,
+  "candidates_deduped": 1,
+  "panel_votes": 3,
+  "researchers_dispatched": 4,
+  "researchers_returned": 4,
+  "unreviewed_candidate_sites": 0,
+  "rounds": {
+    "F1": {
+      "panel": {
+        "true": 0,
+        "false": 3,
+        "voters": 3
+      },
+      "candidate": "C1",
+      "votes": [
+        {
+          "lens": "REACHABILITY",
+          "verdict": "FALSE_POSITIVE",
+          "reasoning": "The receivers bind only to loopback (collector/otel-collector.yaml:43,45), so the only possible sender is a process already running on the collector host. That is the same place the trusted instrumented app runs, and the design expects the app to write the revenium.* attribution fields itself (yaml:53,59; bridge.py:148-151). Because the app is meant to set organization and product, adding authenti...[+710 chars]"
+        },
+        {
+          "lens": "IMPACT",
+          "verdict": "FALSE_POSITIVE",
+          "reasoning": "The config matches the claim: there is no authenticator at collector/otel-collector.yaml:42-45. But both receivers listen only on 127.0.0.1, so whoever sends spans must already run code on the app host. The bridge copies producer-set org, product and agent attributes on purpose (bridge.py:147-181). Revenium's own OTLP ingest trusts producers the same way, and README.md:122 states the trust decisio...[+570 chars]"
+        },
+        {
+          "lens": "DEFENSES",
+          "verdict": "FALSE_POSITIVE",
+          "reasoning": "The facts check out but this is not an exploitable flaw. collector/otel-collector.yaml:43,45 bind both OTLP receivers to 127.0.0.1 with no authenticator. Lines 53 and 59 keep revenium.organization/product/agent/job. bridge.py:148-151 and 208 and events.py:163-166 copy those values into the event, and events.py checks only their shape. So no code-level defense stops a local process from setting the...[+973 chars]"
+        }
+      ]
+    }
+  },
+  "chain": {
+    "shard": 1,
+    "next_id": 2,
+    "pending": [],
+    "retry": []
+  }
+}

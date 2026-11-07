@@ -1,0 +1,68 @@
+{
+  "provenance": "workflows/scan.js",
+  "candidates": 2,
+  "candidates_deduped": 2,
+  "panel_votes": 6,
+  "researchers_dispatched": 4,
+  "researchers_returned": 4,
+  "unreviewed_candidate_sites": 0,
+  "rounds": {
+    "F1": {
+      "panel": {
+        "true": 1,
+        "false": 2,
+        "voters": 3
+      },
+      "candidate": "C1",
+      "votes": [
+        {
+          "lens": "REACHABILITY",
+          "verdict": "FALSE_POSITIVE",
+          "reasoning": "The data flow is real: an unauthenticated OTLP receiver (collector/otel-collector.yaml:43-45) feeds the file exporter (yaml:91-92), the bridge reads it (otlp.py:28-31, bridge.py:147-150, 207, 382), and it sends with the operator's x-api-key (sender.py:179). The problem is reachability. The only route in is the receiver bound to 127.0.0.1 (yaml:43, 45), so the sender has to already be running code ...[+828 chars]"
+        },
+        {
+          "lens": "IMPACT",
+          "verdict": "TRUE_POSITIVE",
+          "reasoning": "The path is real. At collector/otel-collector.yaml:43 and :45 the OTLP receivers listen on loopback with no auth. Both pipelines (lines 100-107) send every span to file/tool_bridge and to otlphttp/revenium, which adds x-api-key at line 87. otlp.py:28-31 keeps revenium.organization.name, product.name, job.id and agent.name. bridge.py:147-150 and :207 build an event from those values, and sender.py:...[+851 chars]",
+          "severity": "LOW"
+        },
+        {
+          "lens": "DEFENSES",
+          "verdict": "FALSE_POSITIVE",
+          "reasoning": "The only thing between an attacker and the sink is the loopback bind at collector/otel-collector.yaml:43 and :45 (127.0.0.1:4318 and :4317). That is a real, effective defense: no off-host sender can reach the receivers, so the only possible attacker is a process already running on the collector host. Such a local process has the same trust the design deliberately gives the instrumented apps. Those...[+939 chars]"
+        }
+      ]
+    },
+    "F2": {
+      "panel": {
+        "true": 0,
+        "false": 3,
+        "voters": 3
+      },
+      "candidate": "C2",
+      "votes": [
+        {
+          "lens": "REACHABILITY",
+          "verdict": "FALSE_POSITIVE",
+          "reasoning": "The mechanism is real: sender.py:169-171 routes an http URL through urllib when http_proxy is set, and CPython's proxy_bypass_environment does not skip loopback on its own. But nobody untrusted controls the inputs. The operator's own environment sets both of them: REVENIUM_METERING_BASE_URL at cli.py:138 and HTTP_PROXY, which getproxies() reads at sender.py:169. The default closes the path. DEFAUL...[+501 chars]"
+        },
+        {
+          "lens": "IMPACT",
+          "verdict": "FALSE_POSITIVE",
+          "reasoning": "The mechanism is real, but this finding does not hold up as a vulnerability. sender.py:169-171 sends any http URL through urllib when http_proxy is set. I read /usr/lib/python3.13/urllib/request.py:2537-2569 and 783, and CPython on Linux has no automatic loopback bypass, so the x-api-key at sender.py:179 goes in cleartext to the proxy at sender.py:255.  No attacker controls an input on this path. ...[+985 chars]"
+        },
+        {
+          "lens": "DEFENSES",
+          "verdict": "FALSE_POSITIVE",
+          "reasoning": "The mechanics check out. sender.py:170-171 sends a plain-http URL through urllib whenever HTTP_PROXY is set. Nothing in sender.py exempts loopback, and CPython's proxy_bypass_environment (request.py:2537-2569) only honours no_proxy. So nothing in the code stops the key reaching the proxy unencrypted. The path is still closed by the shipped default and only opens through settings the trusted operat...[+739 chars]"
+        }
+      ]
+    }
+  },
+  "chain": {
+    "shard": 1,
+    "next_id": 3,
+    "pending": [],
+    "retry": []
+  }
+}

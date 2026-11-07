@@ -1,0 +1,127 @@
+{
+  "droppedComponents": [],
+  "skippedComponents": [
+    {
+      "name": "tests",
+      "paths": [
+        "tests"
+      ],
+      "reason": "Test code, not shipped product"
+    },
+    {
+      "name": "fixtures-data",
+      "paths": [
+        "fixtures/strands",
+        "fixtures/adk",
+        "fixtures/generate/adk_fixture.py",
+        "fixtures/generate/_otel.py",
+        "fixtures/generate/strands_fixture.py",
+        "fixtures/generate/generate.sh"
+      ],
+      "reason": "Test fixture data and generators, outside the requested scope"
+    },
+    {
+      "name": "schema",
+      "paths": [
+        "schema"
+      ],
+      "reason": "Static OpenAPI schema, outside the requested scope"
+    }
+  ],
+  "components": [
+    {
+      "name": "bridge-core",
+      "paths": [
+        "src/revenium_tool_events",
+        "collector/otel-collector.yaml",
+        "fixtures/generate/make_collector_config.py"
+      ]
+    }
+  ],
+  "effort": "medium",
+  "focus": "whole-tree",
+  "diffFiles": null,
+  "diffLines": null,
+  "changedFileCount": null,
+  "changedFilesRejected": null,
+  "changedFilesMiscounted": null,
+  "changeTooLarge": false,
+  "researchEffort": null,
+  "scopeFiles": 9,
+  "scopeSizeRejected": null,
+  "collapsed": null,
+  "completenessCheckOutcome": "not-applicable",
+  "topLevelCount": null,
+  "topLevelRejected": null,
+  "unaccountedTopLevelDirs": [],
+  "inventoryRejected": [],
+  "inventoryFallback": null,
+  "emptyDiff": false,
+  "emptyScope": false,
+  "mode": "scan",
+  "scope": "src/,collector/otel-collector.yaml,fixtures/generate/make_collector_config.py",
+  "range": null,
+  "targetFiles": 9,
+  "sizedBy": "scopeFileCount",
+  "fileCountRejected": null,
+  "filesPerComponent": 25,
+  "targetComponents": 1,
+  "componentCap": 24,
+  "researchersPerCell": 1,
+  "researchersDispatched": 4,
+  "researchersReturned": 4,
+  "returnedReadings": [
+    "the bridge-core component, for injection and input handling",
+    "the bridge-core component, for authentication and authorization",
+    "the bridge-core component, for cryptography and secrets",
+    "the files outside the components, for every kind of vulnerability"
+  ],
+  "lostResearchers": [],
+  "research": {
+    "components": [
+      {
+        "component": "bridge-core",
+        "paths": [
+          "src/revenium_tool_events",
+          "collector/otel-collector.yaml",
+          "fixtures/generate/make_collector_config.py"
+        ],
+        "accounts": 3,
+        "capped": false,
+        "filesRead": [
+          "collector/otel-collector.yaml",
+          "fixtures/generate/make_collector_config.py",
+          "src/revenium_tool_events/__init__.py",
+          "src/revenium_tool_events/bridge.py",
+          "src/revenium_tool_events/cli.py",
+          "src/revenium_tool_events/events.py",
+          "src/revenium_tool_events/otlp.py",
+          "src/revenium_tool_events/sender.py",
+          "src/revenium_tool_events/store.py"
+        ],
+        "notReached": []
+      }
+    ],
+    "checkable": true,
+    "capped": false,
+    "tree": {
+      "files": 9,
+      "read": 9,
+      "notReached": 0,
+      "unaccounted": 0,
+      "unaccountedPaths": [],
+      "outsideComponents": 0
+    }
+  },
+  "prunedBuckets": [
+    "bridge-core:memory-and-unsafe"
+  ],
+  "adversarialCasualties": [],
+  "severityLowered": [],
+  "preExisting": [],
+  "outsideScope": [],
+  "dispatchRefusals": 0,
+  "continued": 0,
+  "lostCandidates": [],
+  "verificationRun": 1
+}

@@ -1,0 +1,130 @@
+{
+  "$schema": "https://docs.oasis-open.org/sarif/sarif/v2.1.0/errata01/os/schemas/sarif-schema-2.1.0.json",
+  "version": "2.1.0",
+  "runs": [
+    {
+      "tool": {
+        "driver": {
+          "name": "Claude Security Plugin for Claude Code",
+          "organization": "Anthropic",
+          "informationUri": "https://claude.com/product/claude-security",
+          "version": "0.12.0",
+          "rules": []
+        }
+      },
+      "automationDetails": {
+        "id": "claude-security-plugin/scan/bridge/collector/otel-collector.yaml%2Cbridge/fixtures/generate/make_collector_config.py%2Cbridge/src/317be0b5-51fd-47a9-9f98-49bbba560e0a",
+        "guid": "317be0b5-51fd-47a9-9f98-49bbba560e0a"
+      },
+      "invocations": [
+        {
+          "executionSuccessful": true,
+          "toolExecutionNotifications": [
+            {
+              "descriptor": {
+                "id": "coverage/skipped-component"
+              },
+              "level": "note",
+              "message": {
+                "text": "Skipped component out-of-scope-rest: Tests, schema, recorded fixtures and fixture generators are outside the stated scan scope and not shipped product code"
+              }
+            }
+          ]
+        }
+      ],
+      "originalUriBaseIds": {
+        "%SRCROOT%": {
+          "description": {
+            "text": "The top level of the scanned repository, or the scanned directory when the scan did not run inside a git checkout."
+          }
+        }
+      },
+      "results": [],
+      "properties": {
+        "claudeSecurityPlugin": {
+          "generated_at": "2026-11-07T18:55:09+00:00",
+          "scan_id": "317be0b5-51fd-47a9-9f98-49bbba560e0a",
+          "mode": "scan",
+          "scan_prefix": "bridge/",
+          "scope": [
+            "src/",
+            "collector/otel-collector.yaml",
+            "fixtures/generate/make_collector_config.py"
+          ],
+          "revision": {
+            "versioned": true,
+            "commit": "59cbe13d3ba77b5a7defb274afbb7791d6080f89",
+            "branch": "master",
+            "dirty": true
+          },
+          "revision_source": "self-reported",
+          "effort": "medium",
+          "run_shape": {
+            "requested_effort": "medium",
+            "collapsed": null,
+            "source": "coverage.json",
+            "diff_files": null,
+            "diff_lines": null,
+            "pre_existing": 0,
+            "scope_files": 9,
+            "empty_diff": false,
+            "empty_scope": false,
+            "researchers_dispatched": 4,
+            "skipped_components": [
+              {
+                "name": "out-of-scope-rest",
+                "paths": [
+                  "tests",
+                  "schema",
+                  "fixtures/strands",
+                  "fixtures/adk",
+                  "fixtures/generate/adk_fixture.py",
+                  "fixtures/generate/_otel.py",
+                  "fixtures/generate/strands_fixture.py",
+                  "fixtures/generate/generate.sh"
+                ],
+                "reason": "Tests, schema, recorded fixtures and fixture generators are outside the stated scan scope and not shipped product code"
+              }
+            ],
+            "completeness_check_outcome": "not-applicable",
+            "unaccounted_top_level_dirs": [],
+            "inventory_fallback": null,
+            "top_level_dir_count": null,
+            "target_files": 9,
+            "component_cap": 24,
+            "research_coverage": {
+              "files": 9,
+              "read": 9,
+              "not_reached": 0,
+              "unaccounted": 0,
+              "outside_components": 0,
+              "capped": false
+            }
+          },
+          "findings": {
+            "total": 0,
+            "critical": 0,
+            "high": 0,
+            "medium": 0,
+            "low": 0
+          },
+          "verification": {
+            "status": "verified",
+            "candidates": 1,
+            "candidates_deduped": 1,
+            "panel_votes": 3,
+            "panel_reviewed_findings": 0,
+            "panel_quorum_findings": 0,
+            "unreviewed_candidate_sites": 0,
+            "incomplete_panel_candidates": 0,
+            "attested_findings": 0,
+            "reason": null,
+            "researchers_dispatched": 4,
+            "researchers_returned": 4
+          },
+          "target_kind": "local-path"
+        }
+      }
+    }
+  ]
+}

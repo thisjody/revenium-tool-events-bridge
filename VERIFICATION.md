@@ -1,50 +1,90 @@
 # Verification
 
-What has been run against this bridge, and what it showed.
+What was run against this bridge, on which commit, what it showed, and what it doesn't cover. It's written so you (or your agents) can check every claim and rerun every live check yourselves: the harnesses and instructions are in [`verification/`](verification/RUNNING.md), the raw results in [`verification/results/`](verification/results/).
 
-## The invariant
-Each tool span is billed exactly once: no misses and no doubles, across crashes, restarts, clock steps, collector file rotation, outages and late duplicates past Revenium's 24h idempotency window.
+## The promise
 
-## Status of this commit
+Each tool span that reaches the collector is billed exactly once, with the right `toolId`, `timestamp`, `durationMs` and `success`. That has to hold across crashes, SIGTERM, restarts, collector restarts and file rotation, outages, retries, clock steps, old state files, and late duplicates past Revenium's 24-hour idempotency window. Losing a bill is bad. Billing twice is worse.
 
-Each check names the commit it ran on. **This commit changes `src/` relative to d01cdfc**, so the runtime checks on d01cdfc below do not carry over to it until they are rerun:
-- `otlp.py` reads a span status written as an enum name (`STATUS_CODE_ERROR`, as protobuf->JSON converters write it), so a failed tool span is no longer billed as `success: true`;
-- `store.py` dates the retry window, and requeue's refusal, from an event's first POST that could have reached Revenium, not from when it was queued, so an event that waited behind a refused key or a backlog is no longer dead-lettered after one transient failure. The state file gains a `first_attempt` column in `outbox` and `dead_letter`; rows written before it fall back to `created`.
+## This commit
 
-- **On this commit:** the suite (see the count under What ran), the property test for 200 runs of 60 steps (clean), and the docs check.
-- **On d01cdfc (earlier runtime code; rerun pending on this commit):**
-  - the property test (2,000 runs × 60 steps, clean);
-  - a live load run: 4,654 tool spans, every one billed exactly once;
-  - mutation testing: 2,964 mutants in 6 parallel sandboxes, 77.4% killed, no bugs. The meaningful survivors became tests in this commit (the proxy path's results, the backoff reset, SIGTERM stopping `once`, two sender edge cases), each checked against the mutant it targets.
-  - blind code review: 7 rounds on the fixes; the last found nothing at confidence ≥80 that loses or double-bills.
-- **Pending:**
-  - **A 3-hour chaos soak with file rotation.** The first run on d01cdfc stopped at 1 h 40 m when the soak harness itself crashed; the bridge did not fail. Before that it covered 7 of 10 chaos events (5 SIGKILLs, a SIGKILL mid-send, a SIGTERM) and 2 rotations: 2,769 tool spans, each sent once and accepted (201), none sent twice. Not yet run on this code: the 10-minute outage, the collector restart and the reconcile against Revenium line items. A rerun is in progress.
-  - **A Claude Security plugin scan.**
+Every check below ran on this commit's runtime code. The commits after the last change to `src/` (d9d6beb) touch only tests, docs and `verification/`: `git diff --quiet d9d6beb HEAD -- src/ pyproject.toml` exits 0.
 
-## History of the exactly-once guarantee
-The first published version (9e5eaf6, 11/4) had double-billing paths: restarts after a crash, clock steps, and late duplicates past the 24h idempotency window. They were found by the property test and review on 11/5–11/6 and closed in c42a708 and 41e314d. The 11/6 load work then fixed a reading stall and a slow stop under backlog (61c21bf, d01cdfc). Every fix has a test that fails without it. Run a commit before 41e314d only to see what changed.
+| Check | Commit | Result | Evidence |
+|---|---|---|---|
+| Unit and regression suite, Linux, Python 3.10 / 3.11 / 3.12 / 3.13 | db25a5e | 356 passed, 1 skipped, 1 xfailed on each; with the SDK-parity overlay, 360 passed, 1 xfailed on each | [matrix](verification/results/matrix-db25a5e/RESULT.md) |
+| Stateful property test (Hypothesis) of billed-exactly-once | aca39eb | 2,000 runs × 60 steps, 0 failures | [offline summary](verification/results/offline-aca39eb/SUMMARY.md) |
+| Mutation testing (mutmut 3.8.1) | aca39eb, then db25a5e | 2,985 mutants, 78.0% killed. Every survivor on the lines changed by the fix was triaged; the 5 that were real test gaps got tests in db25a5e and are killed there | [triage](verification/results/offline-aca39eb/mutation_triage.md) |
+| Claude Security plugin scan, medium, of `src/`, `collector/otel-collector.yaml`, `fixtures/generate/make_collector_config.py` | eda87ab and d9d6beb | 0 findings on either. Candidates the panel rejected are listed in each report | [eda87ab](verification/results/security-eda87ab/CLAUDE-SECURITY-RESULTS.md), [d9d6beb](verification/results/security-d9d6beb/CLAUDE-SECURITY-RESULTS.md) |
+| Blind code review | eda87ab, the fix diff, the test diff | eda87ab: the two defects below. The fix diff and the test diff: nothing that double-bills or loses a bill | this file |
+| 3-hour chaos soak against real Revenium (`full`) | d9d6beb | **2,644 / 2,644 billed exactly once.** 0 missing, 0 twice, 0 wrong values, 0 extras, 0 dead-letter, no planned chaos skipped | [soak5a](verification/results/soak-soak5a/RESULT.md) |
+| Two 1-hour chaos soaks, different seeds and schedules, run alongside (`hour`) | d9d6beb | 1,259 / 1,259; and 1,033 / 1,036, where the other 3 were upstream loss (below) | [soak5b](verification/results/soak-soak5b/RESULT.md), [soak5c](verification/results/soak-soak5c/RESULT.md) |
+| Load to saturation against real Revenium, run alongside the soaks | d9d6beb | **4,654 / 4,654 billed exactly once**, steps of 5, 10 and 20 events/s. Saturated at 20/s: one bridge sustained a median of 14.2/s (max 15.0); POST p50 63 ms, p99 120 ms, max 293 ms; 0 POSTs over 2.9 s; 0 429s. SIGTERM with a 286-event backlog exited in 0.06 s | [throughput](verification/results/load-load5/RESULT.load.md), [reconcile](verification/results/load-load5/RESULT.md) |
+| `verification/RUNNING.md` followed as written, from a fresh clone | the commit that added it | its own tests pass, and its 7-minute rehearsal billed 474 / 481 exactly once, with 7 upstream loss | [clean1](verification/results/soak-clean1/RESULT.md) |
 
-## What ran
-- **Unit and regression suite:** 352 tests, plus one marking the documented rotation limit (4 more run with the Revenium SDK: `uv run --extra test --with revenium-python-sdk --with respx python -m pytest -q`, 356 pass. Run as plain `pytest`, the SDK overlay is not visible and they skip). The fake Revenium models key expiry, replay and the 24h window, so the double-billing tests can fail.
-- **The README from a clean clone** (macOS, Python 3.11, 2026-11-07): `pip install .`, `once --dry-run` on the ADK fixture (7 events printed), `status`, the missing-key error (exit 2), and both test commands (330 pass; 334 with the SDK), on eda87ab. Linux and Python 3.10, 3.12 and 3.13: pending.
-- **Model-based property test** (`tests/test_billed_once_property.py`, Hypothesis stateful): random interleavings of span writes, rotation, truncation, SIGKILL, restart, clock jumps and server faults, checked against a ledger. It found 5 bugs, which are fixed. On this commit: 200 runs of 60 steps each, clean. On d01cdfc (earlier runtime code): 2,000 runs of 60 steps each, clean (about 64k runs were clean on earlier commits).
-- **Mutation testing:** 2,513 mutants on an earlier commit (41e314d), then 2,855 on 61c21bf (76.2% killed; sender.py 58% because no test ran the HTTPS or proxy path). The survivors became the tests in `tests/test_gaps_*.py`, including HTTPS with a real TLS handshake, the proxy fallback and the per-address connect timeout.
-- **Live soak against real Revenium** (41e314d): 5 hours, 2,127 tool spans. Chaos included 9 SIGKILLs, a SIGTERM, a 10-minute outage and a collector restart. Every span was reconciled against Revenium line items by transactionId: **2,127 billed exactly once, 0 missing, 0 doubles, 0 dead-letter.** Per-tool analytics (count, success rate, latency) matched the ledger.
-- **Live load test against real Revenium** (2026-11-06). Rates were stepped up until the bridge fell behind; it also drained a backlog after an outage and was stopped mid-backlog. Every span was reconciled one-for-one by transactionId.
-  - **First run** (c0529a1, 4,113 spans): every span billed exactly once, but one bridge sustained only about 2.2 events/s. About 3% of POSTs stalled near 10 s: one address behind `api.revenium.ai` intermittently refused connects, and the bridge opened a new connection for every POST. Load also exposed two bugs. A long backlog stopped the input from being read, so two collector rotations in that time would skip the middle file. SIGTERM was ignored until the backlog was flushed.
-  - **Blind review of the fixes** (7 rounds) then found and closed: a failed reopen after rotation stalling reading; an interim 1xx desyncing the kept-alive connection; a transaction left open by a failed write while sending continued (a restart would have resent past 24 h); backoff and the outage pause reset by slicing; `once` exiting 0 with events unsent; the outbox cap dropping a healthy backlog, and its absence while sending was degraded (now a hard ceiling at 10× `--max-outbox`). Each has a test that fails without the fix.
-  - **The fixes:** one kept-alive connection with a 3 s per-address connect timeout; a sending pass that hands back every 5 s so the input is read and a stop is noticed; failure streaks and backoff that carry across those slices. Two regressions in the first version of the fixes were found in blind review and fixed. Each fix has a test that fails without it (`tests/test_gaps_load.py`).
-  - **Second run** (fixed code, 5,015 spans): every span billed exactly once. About 15 events/s sustained, and 10/s with no backlog. POST p50 60 ms, p99 144 ms, max 393 ms. SIGTERM with a 283-event backlog exited in 0.11 s. Bridge CPU about 2% of a core, 30 MB RSS. The blind-review fixes landed after this run. They change only failure paths (pause, backoff, 1xx, error answers), which this run didn't hit; the full suite and 2,000 property-test runs passed on that code.
-- **Security review** (ad-hoc reviewers, on an earlier commit, 9e5eaf6) of input handling, state files and the collector recipe. Its findings are fixed: state DB 0600 + O_NOFOLLOW, line and table caps, strict attribute allow-list. A scan of the current code with the Claude Security plugin is listed under Not covered until it has run.
+### How the soaks work
+
+A real OpenTelemetry Python SDK app emits tool spans to a local `otelcol-contrib`, which writes them to files the bridge reads. The bridge posts to `api.revenium.ai` with a real metering key. A supervisor runs a chaos schedule against it and then reconciles one-for-one: every tool span the app emitted, matched by `transactionId` against Revenium's own line items (read key, GETs only), then compared per tool against Revenium's analytics. `durationMs` and `success` aren't in the line items, so they're checked per event against what the bridge sent.
+
+The chaos in each run:
+- SIGKILL, including mid-POST;
+- SIGTERM, including under a backlog of up to 168 events (exit in 0.06 to 0.67 s);
+- a 10-minute outage: the bridge is SIGKILLed and kept down for 10 minutes while spans keep arriving, then restarted and SIGTERMed under the backlog;
+- collector restarts;
+- file rotation (3 rotations in the 3-hour run, each followed);
+- a 25-minute idle gap, then traffic again (the 3-hour run);
+- chaos deferred while a file is near rotation, then fired back to back.
+
+A run FAILs if any span that reached the collector isn't billed exactly once, if any value is wrong, if there's an extra row, or if any planned chaos event didn't run. The 3-hour soak had 10 bridge-down intervals. The load test's key-hygiene stage flagged 3 files, which were the old load harness's own search strings. A check of every file from the load and soak runs against the real keys found no key anywhere, and the packaged scanner ignores its own search strings. The two 1-hour soaks and the load test ran at the same time, under separate tool prefixes and collector ports.
+
+## Upstream loss: a finding about the OTel exporter, not the bridge
+
+When the collector restarts, the app's exporter can drop spans before the collector ever sees them. With `opentelemetry-exporter-otlp-proto-http` 1.38.0 and SDK defaults, a refused connection is retried once, at once (backoff applies only to 429/502/503/504), and then the batch is dropped. Those tool calls are never billed by anything.
+
+Measured here:
+- **7 of 481** tool spans in a 3-second collector restart, twice, in two runs with the same seed;
+- **3 of 1,036** in a 4-second restart in one of the 1-hour soaks;
+- **0** in the 3-hour soak and the other 1-hour soak.
+
+An independent check of the first 7, done from the raw data by someone who hadn't seen our explanation, found them in two failed export batches inside the collector's down window. None of them was in any collector file, in the bridge's state, or at Revenium.
+
+The soaks report these separately ("upstream loss") and don't count them against the bridge. We changed that rule after a run failed under the old one, and we're saying so here: the rule was changed after seeing a result, and the check above is what we based it on.
+
+## What was found and fixed
+
+In the order it happened. Every fix has a test that fails without it.
+
+- **11/4–11/6, the first rounds:** double-billing paths after crashes, clock steps, and late duplicates past 24 hours (c42a708, 41e314d). Then, under load: a reading stall, a rotation that lost data under backlog, SIGTERM ignored under backlog, and a throughput ceiling of 2.2/s caused by one slow address (61c21bf, d01cdfc). The first published commit (9e5eaf6) had these. Don't run anything before 41e314d.
+- **11/7, from a blind review of eda87ab:**
+  1. **A failed tool could be billed as a success.** A span status written as an enum name (`"STATUS_CODE_ERROR"`, as protobuf→JSON converters write it) was read as 0. The shipped collector recipe writes integers, so the recipe was safe; other converters weren't. Fixed in 999fca3, test b275d8b.
+  2. **The retry window ran from when an event was queued, not from its first POST.** An event held more than 23 hours before it was first sent (a day of 401s, or an old backlog) was dead-lettered after one transient failure, and requeue refused it. That's lost revenue, never a double bill. Fixed in 8216668, test 082ace6. State files from before the fix keep the old, conservative rule.
+- **11/7, from mutation testing:** four untested paths in `requeue`. Two of them could double-bill if the code ever regressed: a `--force` inside the window losing its first-attempt time, and a legacy row having its window re-dated. Tests in db25a5e, each checked against its mutant.
+
+## Mistakes in our own testing, and what they changed
+
+- **A rehearsal passed while skipping half its chaos.** A cap on tool spans ended traffic early, and the harness dropped the rest of the schedule with one log line. Now any dropped chaos fails the run, and the caps cover the whole schedule. The runs above all ran on the fixed harness.
+- **The verdict didn't fail on a wrong `durationMs` or `success` in what the bridge sent.** It only reported it. Now it fails. None of the runs above had one.
+- **A key-scan false positive.** The old load harness flagged its own search strings as keys. A check of every file with the real keys found none. The packaged scanner ignores its own needles and still finds a full key anywhere.
+- **A harness test that wasn't hermetic.** It failed when a real soak was running on the same machine. Fixed.
 
 ## Not covered
-- **Spans lost before the collector.** The bridge bills what the collector writes. In a soak on eda87ab, a 3-second collector restart lost 7 of 481 tool spans in the app's own OTLP/HTTP exporter (`opentelemetry-exporter-otlp-proto-http` 1.38.0 retries a refused connection once, at once). Those were never billed. The soaks count such spans separately, as upstream loss, and not as bridge misses.
-- **Whether Revenium starts its 24-hour idempotency window on a refused request** (3xx, 401, 403, 404). The bridge assumes it doesn't, and starts its own window at the first POST that wasn't refused that way. This is not verified against Revenium.
-- **An event held more than about 29 days before its first send.** Its key's 30-day duplicate guard is dated from when it was queued, so a late duplicate could be sent again.
+
+- **Spans lost before the collector** (above). The bridge bills what the collector writes.
+- **Whether Revenium starts its 24-hour idempotency window on a refused request** (3xx, 401, 403, 404). The bridge assumes it doesn't, so a refused POST doesn't start the bridge's own 23-hour window. Not verified against Revenium. It's the bridge's one open assumption about the server.
+- **An event held more than about 29 days before its first send.** Its 30-day duplicate guard is dated from when it was queued.
 - **Downgrade.** A state file opened by this version can't be opened by an older one.
-- **One timing-sensitive test** (`test_an_interim_1xx_answer_does_not_desync_the_connection`) has failed once in a full run under load, on this code and on the code before it, and passed on its own.
-- **A scan with the Claude Security plugin** of the current code (pending).
-- **Throughput beyond one sender.** Sends are sequential, so one bridge tops out near 15 events/s and Revenium's 100 requests/s per key can't be reached from one instance. 429 and Retry-After handling is tested only against the fake Revenium.
-- **Two collector rotations between two reads of the input** (inside one POST, or during one long read of a very large file) would skip the middle file. A test marks this as a known limit; the shipped recipe rotates every 100 MB.
+- **Throughput beyond one sender.** Sends are sequential, so one bridge tops out near 15 events/s (load test on d9d6beb: median 14.2/s at saturation, p50 63 ms per POST). 429 and `Retry-After` are tested only against the fake.
+- **Two collector rotations between two reads of the input** would skip the middle file. A strict xfail marks it; the recipe rotates every 100 MB.
 - **A stop during one in-flight POST** waits for that POST, up to its timeouts.
-- Multiple bridge instances sharing one input.
+- **Multiple bridge instances sharing one input.**
+- **One timing-sensitive test** (`test_an_interim_1xx_answer_does_not_desync_the_connection`) has failed once under load, on old and new code alike, and passed on its own.
+- **Where it ran.** The suite under 3.10–3.12, the soaks and the load test ran on a plain Linux host. The 3.13 suite, the property test and the mutation run ran in isolated sandboxes with network egress denied. Live checks need a key and network access, so they can't run in those sandboxes yet. Every live run used one free Revenium account.
+- **macOS.** The README was followed from a clean clone on macOS on eda87ab. It hasn't been repeated on this commit.
+
+## Where we'd look next
+
+The places we trust least:
+- **Fakes vs the real Revenium:** retry, 429, and the refused-request question above. A real 429 and a real `Retry-After` have never been seen.
+- **Rotation edge cases:** `copytruncate` (not the shipped recipe) and two rotations inside one long read.
+- **Clock correction after a first attempt is stamped:** a large forward jump, then a correction, could stretch the window. The 1-hour margin covers small steps only.
+- **Very large outages:** past the outbox cap, the oldest dead-letter rows are trimmed (documented), and those events are gone.
