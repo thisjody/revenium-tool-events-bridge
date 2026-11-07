@@ -7,7 +7,14 @@ Emits GenAI-semconv traces: invoke_agent -> (chat, execute_tool...), sometimes a
 nested agent run inside a tool, sometimes an orphan tool (no agent), sometimes a
 parent agent span that ends (and is exported) long after its tools.
 
-Every execute_tool span is written to the ledger at end ("emit"), and every
+Attribution (README "What an event carries"): every top-level invoke_agent span carries revenium.job.id,
+revenium.organization.name and revenium.product.name; a nested sub-agent carries none of them, all of its own, or
+some of its own; about 30% of tool spans name their own agent (gen_ai.agent.name, ADK style), late and
+flushed-before-their-agent tools included. These choices draw from their own rng (attribution_rng(seed)), so a seed
+yields the same traces, durations and outcomes it did before they were added.
+
+Every execute_tool span is written to the ledger at end ("emit"), with the agent, job, organization and product
+the bridge should send for it (expected_attribution), and every
 export attempt that carried it is written too ("export", ok true/false), so the
 reconciliation can tell generator->collector loss from bridge loss.
 
@@ -36,6 +43,18 @@ LEAF_TOOLS = TOOLS[:5]  # @SOAK@_delegate runs a nested agent
 AGENTS = ["@SOAK@_planner", "@SOAK@_researcher", "@SOAK@_writer"]
 SUB_AGENTS = ["@SOAK@_subagent"]
 ERRORS = ["ValueError", "TimeoutError", "RuntimeError"]
+# Attribution values, all in the instance's namespace. Names may carry a space (the bridge keeps up to four words).
+ORGS = ["@SOAK@ Org Alpha", "@SOAK@ Org Beta", "@SOAK@_org_gamma"]
+PRODUCTS = ["@SOAK@ Product One", "@SOAK@_product_two", "@SOAK@ Product Three"]
+SUB_ORGS = ["@SOAK@ Sub Org"]
+SUB_PRODUCTS = ["@SOAK@ Sub Product"]
+OWN_AGENTS = ["@SOAK@_adk_worker", "@SOAK@ adk helper"]  # a tool's own agent name, never its invoke_agent's
+OWN_AGENT_RATE = 0.30
+JOB, ORG, PRODUCT = "revenium.job.id", "revenium.organization.name", "revenium.product.name"
+RESOURCE = {
+    "service.name": "rteb-@SOAK@", "service.version": "harness",
+    "revenium.api_key": "CANARY-APIKEY-not-a-key",  # the recipe must drop this
+}
 
 _lock = threading.Lock()
 _ledger = None
@@ -79,6 +98,33 @@ class LedgerExporter(SpanExporter):
         return getattr(self.inner, "force_flush", lambda *a, **k: True)(timeout_millis)
 
 
+def attribution_rng(seed: int) -> random.Random:
+    """The attribution choices' own stream, so they never shift the main rng's traces."""
+    return random.Random("attribution:%d" % seed)
+
+
+def _agent_name(a: dict):
+    return a.get("revenium.agent.name") or a.get("gen_ai.agent.name")
+
+
+def expected_attribution(own: dict, chain, resource: dict) -> dict:
+    """What the bridge should send for a tool span (README "What an event carries"; bridge.py _walk/_fallback).
+
+    own: the tool span's attributes; chain: its ancestors nearest first, as (operation, attributes); resource: the
+    resource attributes. The walk goes up to and including the nearest invoke_agent, taking the first job,
+    organization and product found (the tool span's own first). The agent is the span's own name, else that
+    invoke_agent's. Anything still missing comes from the resource.
+    """
+    agent, job, org, product = _agent_name(own), own.get(JOB), own.get(ORG), own.get(PRODUCT)
+    for op, a in chain:
+        job, org, product = job or a.get(JOB), org or a.get(ORG), product or a.get(PRODUCT)
+        if op == "invoke_agent":
+            agent = agent or _agent_name(a)
+            break
+    return {"agent": agent or resource.get("revenium.agent.name"), "job_id": job or resource.get(JOB),
+            "organization": org or resource.get(ORG), "product": product or resource.get(PRODUCT)}
+
+
 def pick_duration_ns(rng: random.Random) -> int:
     r = rng.random()
     if r < 0.15:
@@ -90,9 +136,10 @@ def pick_duration_ns(rng: random.Random) -> int:
 
 
 class Gen:
-    def __init__(self, tracer, rng: random.Random, max_tools: int, late_max_s: float):
+    def __init__(self, tracer, rng: random.Random, max_tools: int, late_max_s: float, arng: random.Random = None):
         self.tracer = tracer
         self.rng = rng
+        self.arng = arng if arng is not None else attribution_rng(0)  # attribution only; never self.rng
         self.max_tools = max_tools
         self.late_max_s = late_max_s
         self.late = []  # (due_monotonic, span, end_ns)
@@ -101,7 +148,10 @@ class Gen:
     def budget_left(self) -> bool:
         return _counts["tool_spans"] < self.max_tools
 
-    def _tool(self, parent_ctx, tool: str, start_ns: int, dur_ns: int, agent, phase: str, nested: bool, orphan: bool):
+    def _tool(self, parent_ctx, tool: str, start_ns: int, dur_ns: int, chain, phase: str, nested: bool, orphan: bool,
+              agent_ends=None):
+        """chain: the ancestors' (operation, attributes), nearest first. agent_ends: how the nearest invoke_agent is
+        exported: "normal", "late" (ends long after its tools) or "after_flush" (its tools are flushed first)."""
         rng = self.rng
         end_ns = start_ns + dur_ns
         failed = rng.random() < 0.08
@@ -112,6 +162,8 @@ class Gen:
             "gen_ai.tool.call.id": "call_%d" % rng.randint(1, 10**12),
             "gen_ai.tool.call.arguments": "{\"q\": \"soak secret-looking CANARY-ARG\"}",  # content: recipe must strip
         }
+        if self.arng.random() < OWN_AGENT_RATE:
+            attrs["gen_ai.agent.name"] = self.arng.choice(OWN_AGENTS)  # ADK style: the tool span names its agent
         span = self.tracer.start_span("execute_tool " + tool, context=parent_ctx, kind=SpanKind.INTERNAL,
                                       start_time=start_ns, attributes=attrs)
         err = None
@@ -124,29 +176,51 @@ class Gen:
         if tool == "@SOAK@_delegate":
             # nested agent run inside this tool
             sub_ctx = trace.set_span_in_context(span)
-            sub_end = self._agent(sub_ctx, rng.choice(SUB_AGENTS), start_ns + 1000, dur_ns, phase, nested=True)
+            sub_end = self._agent(sub_ctx, rng.choice(SUB_AGENTS), start_ns + 1000, dur_ns, phase, nested=True,
+                                  chain=[("execute_tool", attrs)] + list(chain))
             end_ns = max(end_ns, sub_end + 1000)
         span.end(end_time=end_ns)
         ctx = span.get_span_context()
         with _lock:
             _counts["tool_spans"] += 1
+        want = expected_attribution(attrs, chain, RESOURCE)
         ledger({
             "kind": "emit", "trace_id": format(ctx.trace_id, "032x"), "span_id": format(ctx.span_id, "016x"),
             "tool": tool, "start_ns": start_ns, "end_ns": end_ns,
             "duration_ms": max(0, (end_ns - start_ns) // 1_000_000),
-            "success": not failed, "error_type": err, "agent": agent, "nested": nested, "orphan": orphan,
+            "success": not failed, "error_type": err, "nested": nested, "orphan": orphan,
             "phase": phase,
+            # what the bridge should send (absent = None = not in the body)
+            "agent": want["agent"], "job_id": want["job_id"], "organization": want["organization"],
+            "product": want["product"], "own_agent": "gen_ai.agent.name" in attrs, "agent_ends": agent_ends,
         })
         return end_ns
 
+    def _attribution(self, nested: bool) -> dict:
+        """job/org/product for an invoke_agent span: always on a top-level agent; a sub-agent has none (40%),
+        all of its own (30%) or some of its own (30%)."""
+        ar = self.arng
+        if not nested:
+            return {JOB: "@SOAK@-job-%03d" % ar.randint(1, 40), ORG: ar.choice(ORGS), PRODUCT: ar.choice(PRODUCTS)}
+        r = ar.random()
+        if r < 0.4:
+            return {}
+        own = {JOB: "@SOAK@.sub-job-%02d" % ar.randint(1, 20), ORG: ar.choice(SUB_ORGS), PRODUCT: ar.choice(SUB_PRODUCTS)}
+        if r < 0.7:
+            return own
+        keep = [k for k in (JOB, ORG, PRODUCT) if ar.random() < 0.5] or [ar.choice((JOB, ORG, PRODUCT))]
+        return {k: own[k] for k in keep}
+
     def _agent(self, parent_ctx, agent: str, start_ns: int, budget_ns: int, phase: str, nested: bool = False,
-               late: bool = False, flush_between: bool = False) -> int:
+               late: bool = False, flush_between: bool = False, chain=()) -> int:
         rng = self.rng
+        attrs = {"gen_ai.operation.name": "invoke_agent", "gen_ai.agent.name": agent, "gen_ai.agent.id": agent + "-1"}
+        attrs.update(self._attribution(nested))
         span = self.tracer.start_span("invoke_agent " + agent, context=parent_ctx, kind=SpanKind.INTERNAL,
-                                      start_time=start_ns,
-                                      attributes={"gen_ai.operation.name": "invoke_agent", "gen_ai.agent.name": agent,
-                                                  "gen_ai.agent.id": agent + "-1"})
+                                      start_time=start_ns, attributes=attrs)
         ctx = trace.set_span_in_context(span)
+        chain = [("invoke_agent", attrs)] + list(chain)
+        ends = "late" if late else ("after_flush" if flush_between else "normal")
         t = start_ns + rng.randint(10_000, 2_000_000)
         n_tools = rng.randint(1, 4) if not nested else rng.randint(1, 3)
         for i in range(n_tools):
@@ -163,7 +237,8 @@ class Gen:
                 t += cd + 1000
             pool = LEAF_TOOLS if nested else (TOOLS if rng.random() < 0.15 else LEAF_TOOLS)
             tool = rng.choice(pool)
-            t = self._tool(ctx, tool, t, pick_duration_ns(rng), agent, phase, nested, False) + rng.randint(0, 500_000)
+            t = self._tool(ctx, tool, t, pick_duration_ns(rng), chain, phase, nested, False,
+                           agent_ends=ends) + rng.randint(0, 500_000)
         end_ns = max(t, start_ns) + rng.randint(1000, 3_000_000)
         if flush_between:
             trace.get_tracer_provider().force_flush(5000)  # tools exported before the agent span exists
@@ -185,7 +260,7 @@ class Gen:
         root = otel_context.Context()  # new trace
         if r < 0.08:
             # orphan tool: a root execute_tool span with no agent anywhere above it
-            self._tool(root, rng.choice(LEAF_TOOLS), start_ns, pick_duration_ns(rng), None, phase, False, True)
+            self._tool(root, rng.choice(LEAF_TOOLS), start_ns, pick_duration_ns(rng), (), phase, False, True)
             return
         late = rng.random() < 0.10
         flush_between = (not late) and rng.random() < 0.25
@@ -223,16 +298,13 @@ def main() -> int:
     global _ledger
     _ledger = open(a.ledger, "a", buffering=1)
     rng = random.Random(a.seed)
-    provider = TracerProvider(resource=Resource.create({
-        "service.name": "rteb-@SOAK@", "service.version": "harness",
-        "revenium.api_key": "CANARY-APIKEY-not-a-key",  # the recipe must drop this
-    }))
+    provider = TracerProvider(resource=Resource.create(dict(RESOURCE)))
     exp = LedgerExporter(OTLPSpanExporter(endpoint=a.endpoint, timeout=10))
     provider.add_span_processor(BatchSpanProcessor(exp, schedule_delay_millis=1000, max_export_batch_size=a.export_batch_size,
                                                    max_queue_size=20000))
     trace.set_tracer_provider(provider)
     tracer = trace.get_tracer("rteb-@SOAK@-generator", "1")
-    g = Gen(tracer, rng, a.max_tools, a.late_max_s)
+    g = Gen(tracer, rng, a.max_tools, a.late_max_s, arng=attribution_rng(a.seed))
 
     t0 = time.monotonic()
     t_end = t0 + a.duration_s
