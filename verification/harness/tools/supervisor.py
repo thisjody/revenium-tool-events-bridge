@@ -483,7 +483,8 @@ def verdict(once, expected, twice, mismatch, extras, dropped, upstream_lost=0, b
 
 
 # Outbox-body attribution field -> the ledger emit key holding what the documented rule gives (generator.py
-# expected_attribution). A key missing from the ledger (a ledger from before attribution) means absent from the body.
+# expected_attribution); None = absent from the body. A ledger from before attribution (its emits have no
+# "own_agent") never recorded what the bridge should send, so its runs are checked on the first four fields only.
 ATTRIBUTION_FIELDS = (("agent", "agent"), ("agenticJobId", "job_id"), ("organizationName", "organization"),
                       ("productName", "product"))
 
@@ -499,10 +500,24 @@ def body_mismatch_fields(b, e):
         bad.append("durationMs")
     if b.get("success") != e["success"]:
         bad.append("success")
-    for field, key in ATTRIBUTION_FIELDS:
-        if b.get(field) != e.get(key):
-            bad.append(field)
+    if "own_agent" in e:
+        for field, key in ATTRIBUTION_FIELDS:
+            if b.get(field) != e.get(key):
+                bad.append(field)
     return bad
+
+
+# The bridge's log line for a tool span sent after its wait ran out (README: sent with what is known); older bridges
+# said "agent span never arrived; sending unattributed".
+_WAIT_EXPIRED = re.compile(r"tool span ([0-9a-f]{16}): (?:an ancestor|agent) span never arrived")
+
+
+def wait_expired_span_ids(bridge_log):
+    try:
+        with open(bridge_log, errors="replace") as f:
+            return {m.group(1) for line in f for m in [_WAIT_EXPIRED.search(line)] if m}
+    except OSError:
+        return set()
 
 
 def is_upstream_lost(why):
@@ -775,13 +790,26 @@ def reconcile(root, rk, log, pulls, down_intervals, final_counts, suffix):
     for r in soak_rows:
         by_tid.setdefault(r.get("transactionId"), []).append(r)
 
-    once, missing, twice, mismatch, body_mismatch, live_product = [], [], [], [], [], []
+    once, missing, twice, mismatch, body_mismatch, live_product, wait_expired = [], [], [], [], [], [], []
+    expired_sids = wait_expired_span_ids(os.path.join(root, "logs", "bridge.log"))
+    attribution = {f for f, _ in ATTRIBUTION_FIELDS}
+    bodies_checked = 0
     for tid, e in expected.items():
         got = by_tid.get(tid, [])
         exp_ms = e["end_ns"] // 1_000_000
         b = outbox.get(tid, (None, None))[0]
         if b is not None:
+            bodies_checked += 1
             bad = body_mismatch_fields(b, e)
+            if e["span_id"] in expired_sids:
+                # Its wait ran out (a kill or outage can do that to a late agent's tools), so the bridge sent what it
+                # knew, not the full-chain rule. Listed with sent and expected; its other fields still gate.
+                diff = [f for f in bad if f in attribution]
+                if diff:
+                    wait_expired.append({"tid": tid, "span_id": e["span_id"], "fields": diff,
+                                         "attribution": {f: [b.get(f), e.get(k)] for f, k in ATTRIBUTION_FIELDS
+                                                         if f in diff}})
+                bad = [f for f in bad if f not in attribution]
             if bad:
                 body_mismatch.append({"tid": tid, "fields": bad,
                                       "attribution": {f: [b.get(f), e.get(k)] for f, k in ATTRIBUTION_FIELDS if f in bad}})
@@ -872,6 +900,8 @@ def reconcile(root, rk, log, pulls, down_intervals, final_counts, suffix):
         "tids_posted": len(sends),
         "tids_posted_more_than_once": sum(1 for v in sends.values() if len(v) > 1),
         "bridge_body_mismatches": body_mismatch,
+        "bodies_checked": bodies_checked,
+        "attribution_wait_expired": wait_expired,
         "live_product": {
             "note": "information only, not part of the verdict: Revenium's line-item product per row billed once, "
                     "beside the productName the bridge sent",
@@ -933,6 +963,11 @@ def write_result(root, result, suffix):
     L.append(f"- Extras (@SOAK@_ rows in window not in the ledger): {len(result['extras'])}")
     L.append(f"- Bridge-side body mismatches vs ledger (toolId/timestamp/durationMs/success/"
              f"agent/agenticJobId/organizationName/productName): {len(result['bridge_body_mismatches'])}")
+    if "bodies_checked" in result:
+        L.append(f"- Outbox bodies checked against the ledger: {result['bodies_checked']} of {result['ledger_tool_spans']}")
+    we = result.get("attribution_wait_expired") or []
+    L.append(f"- Attribution differences on spans the bridge logged as sent after their wait ran out (listed, not in "
+             f"the verdict): {len(we)}")
     lp = result.get("live_product") or {}
     if lp:
         L.append(f"- Revenium line-item product (information only, not in the verdict): {lp['rows_with_product']} of "
@@ -951,8 +986,9 @@ def write_result(root, result, suffix):
                      f"{('rotated_while_down=' + str(m['file_rotated_while_bridge_down'])) if 'file_rotated_while_bridge_down' in m else ''}")
         L.append("")
     for k, title in (("billed_twice", "Billed twice"), ("value_mismatches", "Value mismatches"), ("extras", "Extras"),
-                     ("bridge_body_mismatches", "Bridge-side body mismatches")):
-        if result[k]:
+                     ("bridge_body_mismatches", "Bridge-side body mismatches"),
+                     ("attribution_wait_expired", "Attribution after an expired wait (not in the verdict)")):
+        if result.get(k):
             L.append(f"### {title}\n")
             for m in result[k][:200]:
                 L.append(f"- {json.dumps(m, sort_keys=True)}")

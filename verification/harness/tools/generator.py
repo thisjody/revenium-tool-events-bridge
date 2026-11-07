@@ -208,8 +208,7 @@ class Gen:
         own = {JOB: "@SOAK@.sub-job-%02d" % ar.randint(1, 20), ORG: ar.choice(SUB_ORGS), PRODUCT: ar.choice(SUB_PRODUCTS)}
         if r < 0.7:
             return own
-        keep = [k for k in (JOB, ORG, PRODUCT) if ar.random() < 0.5] or [ar.choice((JOB, ORG, PRODUCT))]
-        return {k: own[k] for k in keep}
+        return {k: own[k] for k in ar.sample((JOB, ORG, PRODUCT), ar.randint(1, 2))}  # a strict subset
 
     def _agent(self, parent_ctx, agent: str, start_ns: int, budget_ns: int, phase: str, nested: bool = False,
                late: bool = False, flush_between: bool = False, chain=()) -> int:

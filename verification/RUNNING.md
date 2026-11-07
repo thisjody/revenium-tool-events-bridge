@@ -22,7 +22,7 @@ verification/
 The harness's own tests need Python, pytest, `bash`, `git`, `tar` and `pgrep`, and they run inside a git checkout of this repo (one test builds an instance from `HEAD` with `prepare.sh`; another compares the generator's span mix with commit `354ec5e`'s and is skipped without that history). They don't touch the network, any key or the OTel SDK: the attribution tests drive the real generator with a fake tracer, pass its spans through the recipe's own keep-lists, run this repo's bridge on them in a subprocess, and reconcile with Revenium's line items faked from the bridge's bodies. One of them plants a defect: the bridge with commit 9a992ca reverted must FAIL the reconcile, and the real bridge must PASS:
 
 ```bash
-cd verification/harness && python3 -m pytest -q        # 61 tests, under a minute
+cd verification/harness && python3 -m pytest -q        # 63 tests, under a minute
 ```
 
 ## 1. Prerequisites
@@ -173,7 +173,7 @@ The first line is `# Revenium tool-events bridge soak <NAME> (<sha>): PASS|FAIL`
 - **extras** = 0;
 - **planned chaos that never ran** is empty.
 
-Otherwise the run FAILs. A dead-lettered span is not billed, so it fails the first check. A bridge-side body mismatch (a wrong `toolId`, `timestamp`, `durationMs`, `success`, `agent`, `agenticJobId`, `organizationName` or `productName` in what the bridge sent) also FAILs the run. Some lines are reported but **not** part of the verdict: the dead-letter count, the POST status histogram, the content canaries, the analytics table, Revenium's line-item `product` and the key hygiene. Read them, but the verdict doesn't check them for you. A key-hygiene hit makes the `key_scan` stage exit 1 in `logs/run.log`.
+Otherwise the run FAILs. A dead-lettered span is not billed, so it fails the first check. A bridge-side body mismatch (a wrong `toolId`, `timestamp`, `durationMs`, `success`, `agent`, `agenticJobId`, `organizationName` or `productName` in what the bridge sent) also FAILs the run. Some lines are reported but **not** part of the verdict: the dead-letter count, the POST status histogram, the content canaries, the analytics table, Revenium's line-item `product`, attribution after an expired wait and the key hygiene. Read them, but the verdict doesn't check them for you. A key-hygiene hit makes the `key_scan` stage exit 1 in `logs/run.log`.
 
 | line | meaning |
 |---|---|
@@ -188,7 +188,8 @@ Otherwise the run FAILs. A dead-lettered span is not billed, so it fails the fir
 | Billed twice | transactionIds with more than one line item |
 | Value mismatches | one line item, but the wrong `toolId` or `timestamp` |
 | Extras | rows with this prefix, inside the window (first end − 2 min to last end + 60 min), that are not in the ledger |
-| Bridge-side body mismatches | the bridge's outbox body against the ledger: `toolId`, `timestamp`, `durationMs`, `success`, and the attribution: `agent`, `agenticJobId`, `organizationName`, `productName`. A field the ledger leaves empty must be absent from the body. This is how those fields are checked per event, because line items return none of them but `product`. Each entry lists the fields; attribution fields also show `[sent, expected]` |
+| Bridge-side body mismatches | the bridge's outbox body against the ledger: `toolId`, `timestamp`, `durationMs`, `success`, and the attribution: `agent`, `agenticJobId`, `organizationName`, `productName`. A field the ledger leaves empty must be absent from the body. This is how those fields are checked per event, because line items return none of them but `product`. Each entry lists the fields; attribution fields also show `[sent, expected]`. `Outbox bodies checked` says how many ledger spans still had a body to check. A ledger from before attribution (a recheck of an older run) is checked on the first four fields only |
+| Attribution after an expired wait | spans the bridge's log says it sent after their wait ran out (`an ancestor span never arrived`). A kill or outage can run a late agent's wait out while the bridge is down, and the bridge then sends what it knows, so their attribution differences are listed with `[sent, expected]` and not part of the verdict. Their other fields still are. Expect none in a run whose chaos kept every wait short |
 | Revenium line-item product | information only, not part of the verdict. `result.json` `live_product` holds, per row billed once, the line item's `product` beside the `productName` the bridge sent; `RESULT.md` gives the counts |
 | Dead-letter rows | rows in the bridge's `dead_letter` table |
 | POST statuses / transactionIds posted / posted more than once | from `logs/sends.jsonl`, one line per POST attempt. Posting a transactionId more than once is expected after a kill: the resend uses the same Idempotency-Key |
