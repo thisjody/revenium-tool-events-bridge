@@ -7,7 +7,7 @@ import pytest
 
 import spans as S
 from conftest import run_lines
-from helpers import A, B, C
+from helpers import A, B, C, one_event
 from revenium_tool_events.otlp import iter_spans
 
 
@@ -90,3 +90,29 @@ def test_the_exception_event_names_the_error_on_a_failed_span():
             {"key": "exception.type", "value": {"stringValue": "ValueError"}}]}])
     (span,) = list(iter_spans(_req(sp)))
     assert span.attrs["error.type"] == "ValueError"
+
+
+# -- status codes as enum names (protobuf->JSON converters write them) ------------
+@pytest.mark.parametrize("code,expect", [
+    ("STATUS_CODE_ERROR", 2), ("STATUS_CODE_OK", 1), ("STATUS_CODE_UNSET", 0),
+    (2, 2), ("2", 2), (1, 1), (0, 0),
+    ("ERROR_ISH", 0), ("status_code_error", 0), ("", 0), (None, 0),   # unrecognized: not a failure
+])
+def test_status_code_is_read_as_an_integer_or_an_enum_name(code, expect):
+    sp = S.tool(B, "", "lookup", status=code)
+    (span,) = list(iter_spans(_req(sp)))
+    assert span.status_code == expect
+
+
+def test_a_failed_span_with_an_enum_name_status_is_billed_as_a_failure(tmp_path):
+    sp = S.tool(B, A, "lookup", status="STATUS_CODE_ERROR", events=[
+        {"name": "exception", "attributes": [{"key": "exception.type", "value": {"stringValue": "TimeoutError"}}]}])
+    event = one_event([S.line(S.agent(A, ""), sp)], tmp_path)
+    assert event["success"] is False
+    assert event["errorMessage"] == "TimeoutError"
+
+
+def test_a_failed_span_with_an_enum_name_status_and_no_error_type_is_billed_as_a_failure(tmp_path):
+    sp = S.tool(B, A, "lookup", status="STATUS_CODE_ERROR")
+    event = one_event([S.line(S.agent(A, ""), sp)], tmp_path)
+    assert event["success"] is False and event["errorMessage"] == "error"
