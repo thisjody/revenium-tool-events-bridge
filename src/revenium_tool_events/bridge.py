@@ -72,8 +72,9 @@ class Config:
     retry_base_seconds: float = 1.0
     retry_max_seconds: float = 300.0
     # A transiently failing event is dead-lettered (reason
-    # "retry_window_expired") once it is this old: Revenium deduplicates a
-    # resend under the same Idempotency-Key for 24 hours, so retrying past
+    # "retry_window_expired") this long after its first POST that could have
+    # reached Revenium: Revenium deduplicates a resend under the same
+    # Idempotency-Key for 24 hours from when it stores it, so retrying past
     # that could store a second event if an earlier attempt landed unseen.
     # 23 hours, an hour short of Revenium's 24, so a host clock stepped back
     # (NTP, a VM restore) or a slow last POST can't carry a resend past it.

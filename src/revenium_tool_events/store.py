@@ -5,8 +5,9 @@ Tables:
            names). No content: the span parser never reads any.
   pending  tool spans waiting for their owning agent span to arrive.
   outbox   finished tool events, keyed by transactionId, with a state
-           ('ready', 'sent' or 'dead') and, for a transient failure, when the
-           next attempt is due.
+           ('ready', 'sent' or 'dead'), for a transient failure when the next
+           attempt is due, and when the first POST that could have reached
+           Revenium was made (the start of the event's retry window).
   dead_letter
            events that will not be sent without an operator: rejected by
            Revenium, still failing after the retry window, or dropped from a
@@ -62,7 +63,21 @@ _OUTBOX_COLUMNS = {
     "next_attempt": "REAL NOT NULL DEFAULT 0",  # wall-clock time a retry is due; 0 = now
     "last_status": "INTEGER NOT NULL DEFAULT 0",
     "last_code": "TEXT NOT NULL DEFAULT ''",
+    # When the first POST that could have reached Revenium was made: its 24-hour
+    # idempotency window, and so the bridge's retry window, starts there. 0 = none
+    # recorded, either never attempted (next_attempt is 0 too) or attempted under a
+    # version that didn't record it; window_start then falls back to `created`.
+    "first_attempt": "REAL NOT NULL DEFAULT 0",
 }
+# Added with first_attempt: a dead-lettered event keeps its window for requeue.
+_DEAD_LETTER_COLUMNS = {
+    "first_attempt": "REAL NOT NULL DEFAULT 0",
+}
+
+# The start of an event's retry window. A row with no first attempt recorded uses
+# `created`, which is never later than its first POST: an older state file keeps the
+# old, earlier expiry, never "never expires".
+_WINDOW_START = "(CASE WHEN first_attempt > 0 THEN first_attempt ELSE created END)"
 
 _INDEXES = """
 CREATE INDEX IF NOT EXISTS outbox_due ON outbox(state, next_attempt, created);
@@ -105,6 +120,10 @@ class Store:
         for name, decl in _OUTBOX_COLUMNS.items():
             if name not in have:
                 self.db.execute(f"ALTER TABLE outbox ADD COLUMN {name} {decl}")
+        have = {r[1] for r in self.db.execute("PRAGMA table_info(dead_letter)")}
+        for name, decl in _DEAD_LETTER_COLUMNS.items():
+            if name not in have:
+                self.db.execute(f"ALTER TABLE dead_letter ADD COLUMN {name} {decl}")
         self.db.executescript(_INDEXES)
         # 0.1.0 parked refused events in the outbox as 'rejected' or 'dropped'.
         # Give them to the dead-letter table so they stay visible and requeueable.
@@ -112,7 +131,8 @@ class Store:
             self.begin()
             try:
                 self.db.execute(
-                    "INSERT OR IGNORE INTO dead_letter SELECT transaction_id, body, 0, '', ?, attempts, created, "
+                    "INSERT OR IGNORE INTO dead_letter(transaction_id, body, status, code, reason, attempts, "
+                    "created, dead_at) SELECT transaction_id, body, 0, '', ?, attempts, created, "
                     "created FROM outbox WHERE state=?",
                     (reason, old_state),
                 )
@@ -267,17 +287,24 @@ class Store:
         )
 
     def mark_attempted(self, transaction_id: str, now: float) -> bool:
-        """Before a POST: flag the event as tried (next_attempt > 0) so expire_retries covers it.
+        """Before a POST: flag the event as tried (next_attempt > 0) so expire_retries covers it,
+        and record ``now`` as its first attempt, the start of its retry window.
 
-        True when this call set the flag, so ``unmark_attempted`` can take it back.
+        One statement, committed before the POST, so a crash after Revenium stores the event
+        leaves both set. Only the first attempt sets them (next_attempt is 0 until then, and
+        first_attempt is 0 whenever next_attempt is). True when this call set the flag, so
+        ``unmark_attempted`` can take it back.
         """
         return self.db.execute(
-            "UPDATE outbox SET next_attempt=? WHERE transaction_id=? AND next_attempt=0", (now, transaction_id)
+            "UPDATE outbox SET next_attempt=?, first_attempt=? WHERE transaction_id=? AND next_attempt=0",
+            (now, now, transaction_id),
         ).rowcount == 1
 
     def unmark_attempted(self, transaction_id: str) -> None:
-        """After an endpoint-wide refusal (3xx, 401, 403, 404): nothing was stored, so the POST doesn't count."""
-        self.db.execute("UPDATE outbox SET next_attempt=0 WHERE transaction_id=?", (transaction_id,))
+        """After an endpoint-wide refusal (3xx, 401, 403, 404): nothing was stored, so the POST doesn't
+        count and doesn't start the retry window."""
+        self.db.execute("UPDATE outbox SET next_attempt=0, first_attempt=0 WHERE transaction_id=?",
+                        (transaction_id,))
 
     def dead_letter(self, transaction_id: str, status: int, code: str, reason: str, now: float) -> None:
         """Move one event, just refused by Revenium, out of the send path into the dead-letter table."""
@@ -299,11 +326,13 @@ class Store:
             self.begin()
         try:
             self.db.execute(
-                "INSERT OR REPLACE INTO dead_letter "
+                "INSERT OR REPLACE INTO dead_letter(transaction_id, body, status, code, reason, attempts, "
+                "created, dead_at, first_attempt) "
                 "SELECT transaction_id, body, COALESCE(?, last_status), COALESCE(?, last_code), ?, "
                 # A POST cut off by a crash left next_attempt set but attempts at 0. It may have
                 # landed, so it counts as an attempt, or requeue would treat the event as never sent.
-                f"MAX(attempts + ?, next_attempt > 0), created, ? FROM outbox WHERE state='ready' AND ({where})",
+                f"MAX(attempts + ?, next_attempt > 0), created, ?, first_attempt FROM outbox "
+                f"WHERE state='ready' AND ({where})",
                 (status, code, reason, attempted, now) + args,
             )
             n = self.db.execute(
@@ -318,17 +347,18 @@ class Store:
                 self.rollback()
             raise
 
-    def expire_retries(self, created_before: float, now: float) -> int:
-        """Dead-letter events still failing transiently after the retry window."""
+    def expire_retries(self, started_before: float, now: float) -> int:
+        """Dead-letter events still failing transiently after the retry window, which starts at
+        an event's first POST that could have reached Revenium (see ``_WINDOW_START``)."""
         return self._move_to_dead_letter(
-            "next_attempt > 0 AND created < ?", (created_before,), None, None, RETRY_WINDOW_EXPIRED, now
+            f"next_attempt > 0 AND {_WINDOW_START} < ?", (started_before,), None, None, RETRY_WINDOW_EXPIRED, now
         )
 
-    def expire_one(self, transaction_id: str, created_before: float, now: float) -> int:
+    def expire_one(self, transaction_id: str, started_before: float, now: float) -> int:
         """expire_retries for one event, checked again right before its POST: a long flush
         can outlast an event's window after the check at its start."""
         return self._move_to_dead_letter(
-            "transaction_id=? AND next_attempt > 0 AND created < ?", (transaction_id, created_before),
+            f"transaction_id=? AND next_attempt > 0 AND {_WINDOW_START} < ?", (transaction_id, started_before),
             None, None, RETRY_WINDOW_EXPIRED, now)
 
     def trim_outbox(self, max_ready: int, now: float) -> int:
@@ -383,8 +413,9 @@ class Store:
         Returns (requeued, refused ids). Without ``force``, an event is refused
         when an earlier attempt may have reached Revenium unseen (a timeout, an
         attempt cut off by a crash, 408, 409 in progress, 425, 429 or 5xx, or
-        reason retry_window_expired) and it was first queued more than
-        ``window_seconds`` ago: Revenium may no longer deduplicate its key, so
+        reason retry_window_expired) and its first POST that could have
+        reached Revenium was more than ``window_seconds`` ago (for a row with no
+        first attempt recorded, when it was first queued): Revenium may no longer deduplicate its key, so
         a resend could store it twice. ``force`` sends those anyway; it
         changes nothing for an event still inside its window.
         """
@@ -397,28 +428,31 @@ class Store:
             n, refused = 0, []
             for tid in ids:
                 row = self.db.execute(
-                    "SELECT body, status, reason, attempts, created FROM dead_letter WHERE transaction_id=?", (tid,)
+                    "SELECT body, status, reason, attempts, created, first_attempt FROM dead_letter "
+                    "WHERE transaction_id=?", (tid,)
                 ).fetchone()
                 if row is None:
                     continue
-                body, status, reason, attempts, created = row
+                body, status, reason, attempts, created, first_attempt = row
+                started = first_attempt if first_attempt > 0 else created
                 # A 4xx rejection was refused outright, and a never-attempted event was never sent.
                 maybe_landed = reason == RETRY_WINDOW_EXPIRED or (
                     reason != REJECTED_BY_REVENIUM and attempts > 0 and (status in _MAYBE_LANDED or status >= 500 or 100 <= status < 200))
-                if maybe_landed and now - created > window_seconds and not force:
+                if maybe_landed and now - started > window_seconds and not force:
                     refused.append(tid)
                     continue
-                # An event that may already be stored keeps its history: `created` still dates
-                # its window, next_attempt > 0 keeps it under expire_retries, and attempts and
-                # status keep the refusal above in force if it is dead-lettered again, even
-                # when --force requeued it inside its window. Any other event can't have been
+                # An event that may already be stored keeps its history: `first_attempt` (or, if
+                # none was recorded, `created`) still dates its window, next_attempt > 0 keeps it
+                # under expire_retries, and attempts and status keep the refusal above in force if
+                # it is dead-lettered again, even when --force requeued it inside its window. Any other event can't have been
                 # stored, and one forced past its window is the operator's call, so its window
-                # starts now.
-                fresh = not maybe_landed or (force and now - created > window_seconds)
+                # starts at its next POST.
+                fresh = not maybe_landed or (force and now - started > window_seconds)
                 self.db.execute(
                     "INSERT OR REPLACE INTO outbox(transaction_id, body, state, attempts, created, next_attempt, "
-                    "last_status, last_code) VALUES (?, ?, 'ready', ?, ?, ?, ?, '')",
-                    (tid, body, attempts, now if fresh else created, 0 if fresh else 1, status),
+                    "last_status, last_code, first_attempt) VALUES (?, ?, 'ready', ?, ?, ?, ?, '', ?)",
+                    (tid, body, attempts, now if fresh else created, 0 if fresh else 1, status,
+                     0 if fresh else first_attempt),
                 )
                 self.db.execute("DELETE FROM dead_letter WHERE transaction_id=?", (tid,))
                 n += 1
