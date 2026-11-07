@@ -263,8 +263,7 @@ DRIVER = r'''
 import sys
 src, lines, state = sys.argv[1:4]
 sys.path.insert(0, src)
-from revenium_tool_events.bridge import Bridge, Config
-from revenium_tool_events.cli import flush_all
+from revenium_tool_events.bridge import Bridge
 from revenium_tool_events.sender import SENT, SendResult
 from revenium_tool_events.store import Store
 
@@ -272,7 +271,13 @@ class Ok:
     def send(self, transaction_id, body):
         return SendResult(SENT, 201)
 
-b = Bridge(Store(state), Ok(), Config(max_rps=0))
+# Only the library surface tail mode itself uses: no CLI helper, no Config flag. Pacing sleeps are skipped.
+b = Bridge(Store(state), Ok(), sleep=lambda s: None)
+
+def flush_all(b):
+    while b.flush().get("more"):
+        pass
+
 off = 0
 with open(lines, "rb") as f:
     for line in f:
