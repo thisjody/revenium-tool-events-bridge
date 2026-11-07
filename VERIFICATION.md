@@ -8,6 +8,8 @@ Each tool span that reaches the collector is billed exactly once, with the right
 
 ## This commit
 
+**Not re-verified yet:** branch `fix/review2` adds five fixes from a second blind review (agent attribution, the 0.1.0 migration, requeue after a 4xx, the truncation check, free-text `error.type`). They change `src/`, so the `git diff` claim below doesn't hold there, and of the checks in this table only the unit suite has run on that code.
+
 The runtime code under test is d9d6beb's. The commits after it touch only tests, docs and `verification/`: `git diff --quiet d9d6beb HEAD -- src/ pyproject.toml` exits 0. Rows marked eda87ab ran on the code before the two fixes below. They're kept for the record. The scan was repeated on d9d6beb. The blind review was followed by reviews of the fix diff and the test diff, not by a whole-tree review of d9d6beb (see Not covered).
 
 | Check | Commit | Result | Evidence |
