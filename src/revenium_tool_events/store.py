@@ -117,9 +117,21 @@ class Store:
         self.db.execute("PRAGMA synchronous=FULL")
         self.db.executescript(_SCHEMA)
         have = {r[1] for r in self.db.execute("PRAGMA table_info(outbox)")}
-        for name, decl in _OUTBOX_COLUMNS.items():
-            if name not in have:
-                self.db.execute(f"ALTER TABLE outbox ADD COLUMN {name} {decl}")
+        missing = [name for name in _OUTBOX_COLUMNS if name not in have]
+        if missing:
+            self.begin()
+            try:
+                for name in missing:
+                    self.db.execute(f"ALTER TABLE outbox ADD COLUMN {name} {_OUTBOX_COLUMNS[name]}")
+                if "next_attempt" in missing:
+                    # A 0.1.0 file: 0.1.0 counted a failed POST by bumping `attempts` on a 'ready' row.
+                    # Such a row was POSTed and may be stored: flag it attempted (next_attempt > 0), with
+                    # no first attempt recorded, so its window runs from `created`, never from now.
+                    self.db.execute("UPDATE outbox SET next_attempt=MAX(created, 1) WHERE state='ready' AND attempts > 0")
+                self.commit()
+            except Exception:
+                self.rollback()
+                raise
         have = {r[1] for r in self.db.execute("PRAGMA table_info(dead_letter)")}
         for name, decl in _DEAD_LETTER_COLUMNS.items():
             if name not in have:
