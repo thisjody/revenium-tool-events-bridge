@@ -22,14 +22,14 @@ verification/
 The harness's own tests need Python, pytest, `bash`, `git`, `tar` and `pgrep`, and they run inside a git checkout of this repo (one test builds an instance from `HEAD` with `prepare.sh`). They don't touch the network, any key or the OTel SDK:
 
 ```bash
-cd verification/harness && python3 -m pytest -q        # 46 tests, a few seconds
+cd verification/harness && python3 -m pytest -q        # 47 tests, a few seconds
 ```
 
 ## 1. Prerequisites
 
 Use a Linux x86_64 box. The supervisors read `/proc` for the argv key scan and for the load test's CPU and RSS samples, and they need `bash`, `git`, `tar` and `pgrep` (procps).
 
-**Python** 3.10 or later; the recorded runs used 3.11. The bridge is stdlib-only. The generator imports `opentelemetry.trace`, `opentelemetry.context`, `opentelemetry.sdk.trace`, `opentelemetry.sdk.trace.export`, `opentelemetry.sdk.resources` and `opentelemetry.exporter.otlp.proto.http.trace_exporter`. Install exactly the versions the recorded runs used:
+**Python** 3.10 or later; the recorded runs used the host's Python 3.11. The bridge is stdlib-only. The generator imports `opentelemetry.trace`, `opentelemetry.context`, `opentelemetry.sdk.trace`, `opentelemetry.sdk.trace.export`, `opentelemetry.sdk.resources` and `opentelemetry.exporter.otlp.proto.http.trace_exporter`. Install exactly the versions the recorded runs used:
 
 ```bash
 set -euo pipefail
@@ -59,7 +59,7 @@ tar -xzf "otelcol-contrib_${V}_linux_amd64.tar.gz" otelcol-contrib
 - a **read key** (`rev_rk_...`), which the reconciliation uses for GETs only: line items at `GET /profitstream/v2/api/sources/metrics/tool/events?teamId=...` (header `x-api-key`) and analytics at `GET /api/v2/analytics/{top-tools-by-call-count,tool-success-rate,tool-latency}` (`Authorization: Bearer`);
 - the **team id** those keys belong to. It goes in `REVENIUM_TEAM_ID` or `--team-id`. The supervisor exits with code 2 before reading any key if the id is missing, and it accepts only letters, digits, `-` and `_`.
 
-Use a team with no other traffic. The reconciliation pages through every tool-event line item in the team (500 a page, about 400 pages at most) and keeps the ones with this instance's prefix. Other traffic slows that down, and a busy team can hit the 400-page limit.
+Use a team with no other traffic. The reconciliation pages through every tool-event line item in the team and keeps the ones with this instance's prefix. It asks for 500 a page, but Revenium answered with 100 a page in every recorded run, and it stops after 400 pages, so it can read about 40,000 rows. The recorded team already held about 30,000. Other traffic slows that down, and a busy team will hit the limit. Use a fresh team, or watch the `total_elements` in the result's pull lines.
 
 ## 2. Configuration
 
@@ -130,7 +130,7 @@ printf '%s\n%s\n' "$MK" "$RK" | "$H/venv/bin/python" -I "$H/soak3/tools/supervis
 | `hour` | 3,600 s | settle 1,200 s, pulls at +120 s and +720 s | 1 h 45 min | kill, kill_mid_send, term, outage (600 s), collector_restart, kill, kill |
 | `full` | 10,800 s | settle 1,200 s, pulls at +120 s and +720 s | 3 h 40 min | kill_mid_send, term, outage (600 s), collector_restart, 6 kills at seeded times (0.5 to 30 s down); forced quiet 25 min at t+6,800 s |
 
-After the generator ends, the supervisor waits up to `late_max_s + 5` seconds for late parent spans before the settle.
+Before it exits, the generator waits up to `late_max_s + 5` seconds so its late parent spans are exported; the supervisor's settle starts after that.
 
 To re-check a finished run later (one pull, no wait): `printf ... | "$H/venv/bin/python" -I "$H/soak1/tools/supervisor.py" --reconcile-only`. That writes `RESULT.recheck.md` and `result.recheck.json`. The recheck carries the run's dropped chaos from `result.json`, so it can't turn that FAIL into a PASS. If `result.json` is missing, unreadable or not the expected shape, it logs `recheck_without_prior_result` and can't know about dropped chaos. It doesn't carry the bridge down intervals, the rotation and SIGTERM data or the key hygiene, so those sections are empty in the recheck: read them in the original `RESULT.md`.
 
@@ -241,7 +241,7 @@ Every generated tool span becomes one tool event sent to Revenium with the meter
 | `smoke` | up to 250 | tens |
 | `rehearse` | up to 600 | 481 |
 | `hour` | up to 2,600 | 1,036 and 1,259 (two seeds) |
-| `full` | up to 8,000 | not yet run in this form. It uses the same gap as `hour`, for 3 h minus 25 min of quiet, so expect about 2,700 to 3,300 |
+| `full` | up to 8,000 | 2,644 (run before the harness was packaged, same profile) |
 | load test | about 4,900 at most (the generators' caps) | 4,654 |
 
-Reads per run: two line-item pulls, each `ceil(team rows / 500)` GETs, plus a re-sorted retry if a pull came back short, and three analytics GETs. Check your plan's event allowance before you run `full` or several instances at once.
+Reads per run: two line-item pulls, each `ceil(team rows / 100)` GETs at the page size Revenium returned, plus a re-sorted retry if a pull came back short, and three analytics GETs. Check your plan's event allowance before you run `full` or several instances at once.

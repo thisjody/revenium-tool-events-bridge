@@ -120,7 +120,7 @@ The bridge sends no model calls, so it never double-counts completions an SDK or
 - It reads OTLP/JSON lines from a file. It is not an OTLP receiver or a collector component.
 - `once` mode sends every pending tool span when it finishes, so a tool whose agent span hasn't been written yet goes unattributed. Use `tail` for live input.
 - It trusts its input. Any local process that can post to the collector's loopback receiver can create tool events.
-- It bills only what reaches the collector. A span the app fails to export is never billed. With `opentelemetry-exporter-otlp-proto-http` 1.38.0 (SDK defaults), a refused connection is retried once at once, not with backoff, so a batch exported while the collector restarts is dropped by the app. In a soak, a 3-second collector restart lost 7 of 481 tool spans this way, before the bridge.
+- It bills only what reaches the collector. A span the app fails to export is never billed. With `opentelemetry-exporter-otlp-proto-http` 1.38.0 (SDK defaults), a refused connection is retried once at once, not with backoff, so a batch exported while the collector restarts is dropped by the app. In a soak, a collector restart of about 3 seconds lost 7 of 481 tool spans this way, before the bridge (see [VERIFICATION.md](VERIFICATION.md#upstream-loss-a-finding-about-the-otel-exporter-not-the-bridge)).
 - Its state file only moves forward. Once this version has opened a state file, an older version can't start on it. Keep a copy of the file before an upgrade if you may need to roll back.
 
 ## Use
@@ -157,7 +157,7 @@ Sending: the base URL must be `https` (plain `http` only to a loopback host), ma
 
 ## Verified live
 
-Run on 2026-11-04 from a GCE box against `https://api.revenium.ai`, on a free-plan team, with a metering key (`rev_mk_`) for sending and a read-only key (`rev_rk_`) for reading back. The read-back used the platform API (`GET /profitstream/v2/api/sources/metrics/tool/events`, `/v2/api/tools`) and the analytics API (`/api/v2/analytics/top-tools-by-call-count`, `tool-success-rate`, `tool-latency`, `filter-options/*`).
+Run on 2026-11-04 from a Linux host against `https://api.revenium.ai`, on a free-plan team, with a metering key (`rev_mk_`) for sending and a read-only key (`rev_rk_`) for reading back. The read-back used the platform API (`GET /profitstream/v2/api/sources/metrics/tool/events`, `/v2/api/tools`) and the analytics API (`/api/v2/analytics/top-tools-by-call-count`, `tool-success-rate`, `tool-latency`, `filter-options/*`).
 
 **Confirmed:**
 - **Acceptance.** All 11 events from the committed fixtures (7 ADK, 4 Strands) answered `201` with a signed `metered-event` (`id`, `signature`). The bridge marked all 11 sent, with no retries or dead letters.
@@ -170,7 +170,7 @@ Run on 2026-11-04 from a GCE box against `https://api.revenium.ai`, on a free-pl
 
 **Sent but not verified on the server side:** `agent`, `traceId`, `agenticJobId`, `errorMessage` and `usageMetadata`. The read endpoints used here don't return them for tool events. One usage note: a job id on a tool event does not create the job, so create the job first if you want tool events attached to it.
 
-**Not exercised live:** `429`, `5xx`, timeouts and `409 idempotency_key_in_progress` (the fake Revenium in the tests covers those), and file rotation. `tail` mode under load and a 5-hour soak have since run live; see [VERIFICATION.md](VERIFICATION.md).
+**Not exercised live:** `429`, `5xx`, timeouts and `409 idempotency_key_in_progress` (the fake Revenium in the tests covers those). File rotation, `tail` mode under load, and 3-hour and 1-hour chaos soaks have since run live; see [VERIFICATION.md](VERIFICATION.md).
 
 ## Tests
 
@@ -219,9 +219,9 @@ The suite runs it on a short profile that takes a few seconds. The long run:
 HYPOTHESIS_PROFILE=long RTEB_PROP_EXAMPLES=20000 uv run --extra test pytest -q tests/test_billed_once_property.py --hypothesis-seed=121
 ```
 
-A campaign of three seeds of 20,000 examples at 60 steps each made about 64,000 stateful runs, with about 105,000 crashes, and found nothing.
+On the current code, 2,000 runs of 60 steps each found nothing (see [VERIFICATION.md](VERIFICATION.md)). Longer campaigns on earlier commits found the 5 bugs in `tests/test_property_regressions.py`.
 
-The suite was also put through mutation testing with mutmut, three times; the latest run killed 77.4% of 2,964 mutants, and the meaningful survivors became tests. See [VERIFICATION.md](VERIFICATION.md) for each run. The tests written from that pass are in `tests/test_gaps_*.py`.
+The suite was also put through mutation testing with mutmut. On the current code it killed 78.0% of 2,985 mutants. Every survivor on the lines changed by the latest fix was triaged, and the real gaps got tests. See [VERIFICATION.md](VERIFICATION.md). Tests written from earlier mutation runs are in `tests/test_gaps_*.py`.
 
 ## License
 

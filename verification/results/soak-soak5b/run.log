@@ -1,0 +1,174 @@
+== setup
+2026-11-07T19:00:18Z stage setup begins
+2026-11-07T19:00:18Z event busy_guard {"err": "Failed to start transient service unit: Unit job-agent.service was already loaded or has a fragment file.", "ok": false, "rc": 1}
+2026-11-07T19:00:18Z event supervisor {"pid": 7937, "profile": "hour"}
+== setup exit 0
+2026-11-07T19:00:18Z event plan {"chaos": [[300, "kill", 8.0], [700, "kill_mid_send", 4.0], [1100, "term", 5.0], [1500, "outage", 600.0], [2400, "collector_restart", 3.0], [2800, "kill", 15.0], [3200, "kill", 2.0]], "duration_s": 3600, "max_tools": 2600, "max_wait_s": 900, "profile": "hour", "rotation_mb": 1}
+== collector_start
+2026-11-07T19:00:18Z stage collector_start begins
+2026-11-07T19:00:18Z event collector_up {"pid": 7941}
+== collector_start exit 0
+== bridge_start
+2026-11-07T19:00:18Z stage bridge_start begins
+2026-11-07T19:00:18Z event bridge_up {"pid": 7954}
+== bridge_start exit 0
+2026-11-07T19:00:20Z event argv_scan {"hits": 0}
+== generate
+2026-11-07T19:00:20Z stage generate begins
+2026-11-07T19:00:20Z event generator_up {"pid": 7958}
+2026-11-07T19:00:50Z progress t+30s ledger_tools=14 sends={'201': 12} bridge={'sent': 12, 'pending': 2, 'dead_letter': 0, 'done': 0} otel_files=1
+2026-11-07T19:01:20Z progress t+60s ledger_tools=39 sends={'201': 34} bridge={'sent': 34, 'pending': 3, 'dead_letter': 0, 'done': 0} otel_files=1
+2026-11-07T19:01:50Z progress t+90s ledger_tools=55 sends={'201': 44} bridge={'sent': 44, 'pending': 11, 'dead_letter': 0, 'done': 0} otel_files=1
+2026-11-07T19:02:20Z progress t+120s ledger_tools=66 sends={'201': 55} bridge={'sent': 55, 'pending': 11, 'dead_letter': 0, 'done': 0} otel_files=1
+2026-11-07T19:02:50Z progress t+150s ledger_tools=87 sends={'201': 71} bridge={'sent': 71, 'pending': 16, 'dead_letter': 0, 'done': 0} otel_files=1
+2026-11-07T19:03:21Z progress t+180s ledger_tools=100 sends={'201': 91} bridge={'sent': 91, 'pending': 9, 'dead_letter': 0, 'done': 0} otel_files=1
+2026-11-07T19:03:51Z progress t+210s ledger_tools=110 sends={'201': 104} bridge={'sent': 104, 'pending': 6, 'dead_letter': 0, 'done': 0} otel_files=1
+2026-11-07T19:04:21Z progress t+240s ledger_tools=128 sends={'201': 122} bridge={'sent': 122, 'pending': 6, 'dead_letter': 0, 'done': 0} otel_files=1
+2026-11-07T19:04:51Z progress t+270s ledger_tools=134 sends={'201': 128} bridge={'sent': 128, 'pending': 6, 'dead_letter': 0, 'done': 0} otel_files=1
+2026-11-07T19:05:21Z event bridge_down {"how": "sigkill", "rc": -9}
+2026-11-07T19:05:21Z progress t+300s ledger_tools=153 sends={'201': 149} bridge={'sent': 149, 'pending': 4, 'dead_letter': 0, 'done': 0} otel_files=1
+2026-11-07T19:05:29Z event bridge_up {"pid": 9168}
+2026-11-07T19:05:51Z progress t+330s ledger_tools=161 sends={'201': 157} bridge={'sent': 157, 'pending': 4, 'dead_letter': 0, 'done': 0} otel_files=1
+2026-11-07T19:06:21Z progress t+360s ledger_tools=180 sends={'201': 179} bridge={'sent': 179, 'pending': 1, 'dead_letter': 0, 'done': 0} otel_files=1
+2026-11-07T19:06:51Z progress t+390s ledger_tools=225 sends={'201': 223} bridge={'sent': 223, 'pending': 2, 'dead_letter': 0, 'done': 0} otel_files=1
+2026-11-07T19:07:21Z progress t+420s ledger_tools=225 sends={'201': 223} bridge={'sent': 223, 'pending': 2, 'dead_letter': 0, 'done': 0} otel_files=1
+2026-11-07T19:07:51Z progress t+450s ledger_tools=225 sends={'201': 223} bridge={'sent': 223, 'pending': 2, 'dead_letter': 0, 'done': 0} otel_files=1
+2026-11-07T19:08:21Z progress t+480s ledger_tools=225 sends={'201': 223} bridge={'sent': 223, 'pending': 2, 'dead_letter': 0, 'done': 0} otel_files=1
+2026-11-07T19:08:51Z progress t+510s ledger_tools=225 sends={'201': 223} bridge={'sent': 223, 'pending': 2, 'dead_letter': 0, 'done': 0} otel_files=1
+2026-11-07T19:09:21Z progress t+540s ledger_tools=225 sends={'201': 224} bridge={'sent': 224, 'pending': 1, 'dead_letter': 0, 'done': 0} otel_files=1
+2026-11-07T19:09:51Z progress t+570s ledger_tools=225 sends={'201': 224} bridge={'sent': 224, 'pending': 1, 'dead_letter': 0, 'done': 0} otel_files=1
+2026-11-07T19:10:21Z progress t+600s ledger_tools=225 sends={'201': 224} bridge={'sent': 224, 'pending': 1, 'dead_letter': 0, 'done': 0} otel_files=1
+2026-11-07T19:10:51Z progress t+630s ledger_tools=225 sends={'201': 224} bridge={'sent': 224, 'pending': 1, 'dead_letter': 0, 'done': 0} otel_files=1
+2026-11-07T19:11:21Z progress t+660s ledger_tools=225 sends={'201': 225} bridge={'sent': 225, 'pending': 0, 'dead_letter': 0, 'done': 0} otel_files=1
+2026-11-07T19:11:51Z progress t+690s ledger_tools=225 sends={'201': 225} bridge={'sent': 225, 'pending': 0, 'dead_letter': 0, 'done': 0} otel_files=1
+2026-11-07T19:18:17Z event bridge_down {"how": "sigkill_mid_send", "rc": -9}
+2026-11-07T19:18:17Z progress t+700s ledger_tools=229 sends={'201': 226} bridge={'ready': 3, 'sent': 226, 'pending': 0, 'dead_letter': 0, 'done': 0} otel_files=1
+2026-11-07T19:18:21Z event bridge_up {"pid": 17263}
+2026-11-07T19:18:41Z event bridge_down {"how": "sigterm", "rc": 0}
+2026-11-07T19:18:46Z event bridge_up {"pid": 17387}
+2026-11-07T19:18:47Z progress t+1107s ledger_tools=246 sends={'201': 245} bridge={'ready': 1, 'sent': 245, 'pending': 0, 'dead_letter': 0, 'done': 0} otel_files=1
+2026-11-07T19:19:18Z progress t+1137s ledger_tools=266 sends={'201': 263} bridge={'sent': 263, 'pending': 3, 'dead_letter': 0, 'done': 0} otel_files=1
+2026-11-07T19:19:48Z progress t+1167s ledger_tools=287 sends={'201': 284} bridge={'sent': 284, 'pending': 3, 'dead_letter': 0, 'done': 0} otel_files=1
+2026-11-07T19:20:18Z progress t+1197s ledger_tools=313 sends={'201': 313} bridge={'sent': 313, 'pending': 0, 'dead_letter': 0, 'done': 0} otel_files=1
+2026-11-07T19:20:48Z progress t+1227s ledger_tools=334 sends={'201': 328} bridge={'sent': 328, 'pending': 6, 'dead_letter': 0, 'done': 0} otel_files=1
+2026-11-07T19:21:18Z progress t+1257s ledger_tools=361 sends={'201': 349} bridge={'sent': 349, 'pending': 12, 'dead_letter': 0, 'done': 0} otel_files=1
+2026-11-07T19:21:48Z progress t+1287s ledger_tools=361 sends={'201': 349} bridge={'sent': 349, 'pending': 12, 'dead_letter': 0, 'done': 0} otel_files=1
+2026-11-07T19:22:18Z progress t+1317s ledger_tools=366 sends={'201': 357} bridge={'sent': 357, 'pending': 9, 'dead_letter': 0, 'done': 0} otel_files=1
+2026-11-07T19:22:48Z progress t+1347s ledger_tools=379 sends={'201': 368} bridge={'sent': 368, 'pending': 8, 'dead_letter': 0, 'done': 0} otel_files=1
+2026-11-07T19:23:18Z progress t+1377s ledger_tools=391 sends={'201': 383} bridge={'sent': 383, 'pending': 8, 'dead_letter': 0, 'done': 0} otel_files=1
+2026-11-07T19:23:48Z progress t+1407s ledger_tools=401 sends={'201': 393} bridge={'sent': 393, 'pending': 8, 'dead_letter': 0, 'done': 0} otel_files=1
+2026-11-07T19:24:18Z progress t+1437s ledger_tools=416 sends={'201': 410} bridge={'sent': 410, 'pending': 6, 'dead_letter': 0, 'done': 0} otel_files=1
+2026-11-07T19:24:48Z progress t+1467s ledger_tools=433 sends={'201': 424} bridge={'sent': 424, 'pending': 9, 'dead_letter': 0, 'done': 0} otel_files=1
+2026-11-07T19:25:18Z progress t+1497s ledger_tools=448 sends={'201': 440} bridge={'sent': 440, 'pending': 6, 'dead_letter': 0, 'done': 0} otel_files=1
+2026-11-07T19:25:21Z event chaos_deferred_near_rotation {"chaos": "outage", "size": 562224}
+2026-11-07T19:25:48Z progress t+1527s ledger_tools=468 sends={'201': 461} bridge={'sent': 461, 'pending': 7, 'dead_letter': 0, 'done': 0} otel_files=1
+2026-11-07T19:26:18Z progress t+1557s ledger_tools=476 sends={'201': 468} bridge={'sent': 468, 'pending': 8, 'dead_letter': 0, 'done': 0} otel_files=1
+2026-11-07T19:26:48Z progress t+1587s ledger_tools=488 sends={'201': 480} bridge={'sent': 480, 'pending': 8, 'dead_letter': 0, 'done': 0} otel_files=1
+2026-11-07T19:27:18Z progress t+1617s ledger_tools=492 sends={'201': 485} bridge={'sent': 485, 'pending': 7, 'dead_letter': 0, 'done': 0} otel_files=1
+2026-11-07T19:27:48Z progress t+1647s ledger_tools=499 sends={'201': 495} bridge={'sent': 495, 'pending': 4, 'dead_letter': 0, 'done': 0} otel_files=1
+2026-11-07T19:28:18Z progress t+1677s ledger_tools=519 sends={'201': 517} bridge={'sent': 517, 'pending': 2, 'dead_letter': 0, 'done': 0} otel_files=1
+2026-11-07T19:28:48Z progress t+1707s ledger_tools=526 sends={'201': 520} bridge={'sent': 520, 'pending': 6, 'dead_letter': 0, 'done': 0} otel_files=1
+2026-11-07T19:29:18Z progress t+1737s ledger_tools=616 sends={'201': 600} bridge={'sent': 600, 'pending': 7, 'dead_letter': 0, 'done': 0} otel_files=1
+2026-11-07T19:29:48Z progress t+1767s ledger_tools=624 sends={'201': 621} bridge={'sent': 621, 'pending': 3, 'dead_letter': 0, 'done': 0} otel_files=1
+2026-11-07T19:30:18Z progress t+1797s ledger_tools=624 sends={'201': 621} bridge={'sent': 621, 'pending': 3, 'dead_letter': 0, 'done': 0} otel_files=1
+2026-11-07T19:30:48Z progress t+1827s ledger_tools=624 sends={'201': 624} bridge={'sent': 624, 'pending': 0, 'dead_letter': 0, 'done': 0} otel_files=1
+2026-11-07T19:31:18Z progress t+1857s ledger_tools=624 sends={'201': 624} bridge={'sent': 624, 'pending': 0, 'dead_letter': 0, 'done': 0} otel_files=1
+2026-11-07T19:31:48Z progress t+1887s ledger_tools=624 sends={'201': 624} bridge={'sent': 624, 'pending': 0, 'dead_letter': 0, 'done': 0} otel_files=1
+2026-11-07T19:32:18Z progress t+1917s ledger_tools=624 sends={'201': 624} bridge={'sent': 624, 'pending': 0, 'dead_letter': 0, 'done': 0} otel_files=1
+2026-11-07T19:32:48Z progress t+1947s ledger_tools=624 sends={'201': 624} bridge={'sent': 624, 'pending': 0, 'dead_letter': 0, 'done': 0} otel_files=1
+2026-11-07T19:33:18Z progress t+1977s ledger_tools=624 sends={'201': 624} bridge={'sent': 624, 'pending': 0, 'dead_letter': 0, 'done': 0} otel_files=1
+2026-11-07T19:33:48Z progress t+2007s ledger_tools=624 sends={'201': 624} bridge={'sent': 624, 'pending': 0, 'dead_letter': 0, 'done': 0} otel_files=1
+2026-11-07T19:34:18Z progress t+2037s ledger_tools=624 sends={'201': 624} bridge={'sent': 624, 'pending': 0, 'dead_letter': 0, 'done': 0} otel_files=1
+2026-11-07T19:34:48Z progress t+2068s ledger_tools=624 sends={'201': 624} bridge={'sent': 624, 'pending': 0, 'dead_letter': 0, 'done': 0} otel_files=1
+2026-11-07T19:35:18Z progress t+2098s ledger_tools=624 sends={'201': 624} bridge={'sent': 624, 'pending': 0, 'dead_letter': 0, 'done': 0} otel_files=1
+2026-11-07T19:35:48Z progress t+2128s ledger_tools=624 sends={'201': 624} bridge={'sent': 624, 'pending': 0, 'dead_letter': 0, 'done': 0} otel_files=1
+2026-11-07T19:36:19Z progress t+2158s ledger_tools=624 sends={'201': 624} bridge={'sent': 624, 'pending': 0, 'dead_letter': 0, 'done': 0} otel_files=1
+2026-11-07T19:36:49Z progress t+2188s ledger_tools=624 sends={'201': 624} bridge={'sent': 624, 'pending': 0, 'dead_letter': 0, 'done': 0} otel_files=1
+2026-11-07T19:37:19Z progress t+2218s ledger_tools=624 sends={'201': 624} bridge={'sent': 624, 'pending': 0, 'dead_letter': 0, 'done': 0} otel_files=1
+2026-11-07T19:37:49Z progress t+2248s ledger_tools=624 sends={'201': 624} bridge={'sent': 624, 'pending': 0, 'dead_letter': 0, 'done': 0} otel_files=1
+2026-11-07T19:38:19Z progress t+2278s ledger_tools=642 sends={'201': 641} bridge={'ready': 1, 'sent': 641, 'pending': 0, 'dead_letter': 0, 'done': 0} otel_files=1
+2026-11-07T19:38:49Z progress t+2308s ledger_tools=660 sends={'201': 659} bridge={'sent': 659, 'pending': 0, 'dead_letter': 0, 'done': 0} otel_files=1
+2026-11-07T19:39:19Z progress t+2338s ledger_tools=678 sends={'201': 678} bridge={'sent': 678, 'pending': 0, 'dead_letter': 0, 'done': 0} otel_files=1
+2026-11-07T19:39:49Z progress t+2368s ledger_tools=690 sends={'201': 689} bridge={'sent': 689, 'pending': 1, 'dead_letter': 0, 'done': 0} otel_files=1
+2026-11-07T19:40:19Z progress t+2398s ledger_tools=714 sends={'201': 705} bridge={'sent': 705, 'pending': 9, 'dead_letter': 0, 'done': 0} otel_files=1
+2026-11-07T19:40:49Z progress t+2428s ledger_tools=723 sends={'201': 718} bridge={'sent': 718, 'pending': 5, 'dead_letter': 0, 'done': 0} otel_files=1
+2026-11-07T19:41:19Z progress t+2458s ledger_tools=743 sends={'201': 734} bridge={'sent': 734, 'pending': 5, 'dead_letter': 0, 'done': 0} otel_files=1
+2026-11-07T19:41:49Z progress t+2488s ledger_tools=756 sends={'201': 750} bridge={'sent': 750, 'pending': 6, 'dead_letter': 0, 'done': 0} otel_files=1
+2026-11-07T19:42:19Z progress t+2518s ledger_tools=768 sends={'201': 756} bridge={'sent': 756, 'pending': 10, 'dead_letter': 0, 'done': 0} otel_files=1
+2026-11-07T19:42:49Z progress t+2548s ledger_tools=778 sends={'201': 773} bridge={'sent': 773, 'pending': 5, 'dead_letter': 0, 'done': 0} otel_files=1
+2026-11-07T19:43:19Z progress t+2578s ledger_tools=790 sends={'201': 781} bridge={'sent': 781, 'pending': 5, 'dead_letter': 0, 'done': 0} otel_files=1
+2026-11-07T19:43:49Z progress t+2608s ledger_tools=806 sends={'201': 801} bridge={'sent': 801, 'pending': 5, 'dead_letter': 0, 'done': 0} otel_files=1
+2026-11-07T19:44:19Z progress t+2638s ledger_tools=816 sends={'201': 811} bridge={'sent': 811, 'pending': 5, 'dead_letter': 0, 'done': 0} otel_files=1
+2026-11-07T19:44:35Z event bridge_down {"how": "sigkill_outage_start", "rc": -9}
+2026-11-07T19:44:49Z progress t+2668s ledger_tools=868 sends={'201': 814} bridge={'ready': 12, 'sent': 814, 'pending': 9, 'dead_letter': 0, 'done': 0} otel_files=2
+2026-11-07T19:45:19Z progress t+2698s ledger_tools=868 sends={'201': 814} bridge={'ready': 12, 'sent': 814, 'pending': 9, 'dead_letter': 0, 'done': 0} otel_files=2
+2026-11-07T19:45:49Z progress t+2728s ledger_tools=868 sends={'201': 814} bridge={'ready': 12, 'sent': 814, 'pending': 9, 'dead_letter': 0, 'done': 0} otel_files=2
+2026-11-07T19:46:19Z progress t+2758s ledger_tools=868 sends={'201': 814} bridge={'ready': 12, 'sent': 814, 'pending': 9, 'dead_letter': 0, 'done': 0} otel_files=2
+2026-11-07T19:46:49Z progress t+2788s ledger_tools=868 sends={'201': 814} bridge={'ready': 12, 'sent': 814, 'pending': 9, 'dead_letter': 0, 'done': 0} otel_files=2
+2026-11-07T19:47:19Z progress t+2818s ledger_tools=868 sends={'201': 814} bridge={'ready': 12, 'sent': 814, 'pending': 9, 'dead_letter': 0, 'done': 0} otel_files=2
+2026-11-07T19:47:49Z progress t+2848s ledger_tools=868 sends={'201': 814} bridge={'ready': 12, 'sent': 814, 'pending': 9, 'dead_letter': 0, 'done': 0} otel_files=2
+2026-11-07T19:48:19Z progress t+2878s ledger_tools=868 sends={'201': 814} bridge={'ready': 12, 'sent': 814, 'pending': 9, 'dead_letter': 0, 'done': 0} otel_files=2
+2026-11-07T19:48:49Z progress t+2908s ledger_tools=868 sends={'201': 814} bridge={'ready': 12, 'sent': 814, 'pending': 9, 'dead_letter': 0, 'done': 0} otel_files=2
+2026-11-07T19:49:19Z progress t+2938s ledger_tools=868 sends={'201': 814} bridge={'ready': 12, 'sent': 814, 'pending': 9, 'dead_letter': 0, 'done': 0} otel_files=2
+2026-11-07T19:49:49Z progress t+2968s ledger_tools=868 sends={'201': 814} bridge={'ready': 12, 'sent': 814, 'pending': 9, 'dead_letter': 0, 'done': 0} otel_files=2
+2026-11-07T19:50:19Z progress t+2998s ledger_tools=868 sends={'201': 814} bridge={'ready': 12, 'sent': 814, 'pending': 9, 'dead_letter': 0, 'done': 0} otel_files=2
+2026-11-07T19:50:49Z progress t+3028s ledger_tools=868 sends={'201': 814} bridge={'ready': 12, 'sent': 814, 'pending': 9, 'dead_letter': 0, 'done': 0} otel_files=2
+2026-11-07T19:51:19Z progress t+3058s ledger_tools=868 sends={'201': 814} bridge={'ready': 12, 'sent': 814, 'pending': 9, 'dead_letter': 0, 'done': 0} otel_files=2
+2026-11-07T19:51:49Z progress t+3088s ledger_tools=868 sends={'201': 814} bridge={'ready': 12, 'sent': 814, 'pending': 9, 'dead_letter': 0, 'done': 0} otel_files=2
+2026-11-07T19:52:19Z progress t+3118s ledger_tools=868 sends={'201': 814} bridge={'ready': 12, 'sent': 814, 'pending': 9, 'dead_letter': 0, 'done': 0} otel_files=2
+2026-11-07T19:52:49Z progress t+3149s ledger_tools=868 sends={'201': 814} bridge={'ready': 12, 'sent': 814, 'pending': 9, 'dead_letter': 0, 'done': 0} otel_files=2
+2026-11-07T19:53:19Z progress t+3179s ledger_tools=868 sends={'201': 814} bridge={'ready': 12, 'sent': 814, 'pending': 9, 'dead_letter': 0, 'done': 0} otel_files=2
+2026-11-07T19:53:49Z progress t+3209s ledger_tools=868 sends={'201': 814} bridge={'ready': 12, 'sent': 814, 'pending': 9, 'dead_letter': 0, 'done': 0} otel_files=2
+2026-11-07T19:54:19Z progress t+3239s ledger_tools=868 sends={'201': 814} bridge={'ready': 12, 'sent': 814, 'pending': 9, 'dead_letter': 0, 'done': 0} otel_files=2
+2026-11-07T19:54:35Z event bridge_up {"pid": 26989}
+2026-11-07T19:54:38Z event bridge_down {"how": "sigterm_under_backlog", "rc": 0}
+2026-11-07T19:54:38Z event sigterm_under_backlog {"backlog": 21, "exit_s": 0.114, "how": "exited on SIGTERM", "outbox": {"dead_letter": 0, "done": 0, "pending": 0, "ready": 21, "sent": 851}, "rc": 0}
+2026-11-07T19:54:39Z event bridge_up {"pid": 26991}
+2026-11-07T19:54:39Z event collector_stopped {"rc": 0}
+2026-11-07T19:54:43Z event collector_up {"pid": 27018}
+2026-11-07T19:54:43Z event bridge_down {"how": "sigkill", "rc": -9}
+2026-11-07T19:54:50Z progress t+3269s ledger_tools=875 sends={'201': 872} bridge={'sent': 872, 'pending': 0, 'dead_letter': 0, 'done': 0} otel_files=2
+2026-11-07T19:54:58Z event bridge_up {"pid": 27035}
+2026-11-07T19:54:58Z event bridge_down {"how": "sigkill", "rc": -9}
+2026-11-07T19:55:00Z event bridge_up {"pid": 27036}
+2026-11-07T19:55:20Z progress t+3299s ledger_tools=906 sends={'201': 893} bridge={'sent': 893, 'pending': 10, 'dead_letter': 0, 'done': 0} otel_files=2
+2026-11-07T19:55:50Z progress t+3329s ledger_tools=932 sends={'201': 914} bridge={'ready': 4, 'sent': 914, 'pending': 11, 'dead_letter': 0, 'done': 0} otel_files=2
+2026-11-07T19:56:20Z progress t+3359s ledger_tools=936 sends={'201': 926} bridge={'sent': 926, 'pending': 7, 'dead_letter': 0, 'done': 0} otel_files=2
+2026-11-07T19:56:50Z progress t+3389s ledger_tools=951 sends={'201': 940} bridge={'sent': 940, 'pending': 8, 'dead_letter': 0, 'done': 0} otel_files=2
+2026-11-07T19:57:20Z progress t+3419s ledger_tools=965 sends={'201': 954} bridge={'sent': 954, 'pending': 8, 'dead_letter': 0, 'done': 0} otel_files=2
+2026-11-07T19:57:50Z progress t+3449s ledger_tools=973 sends={'201': 965} bridge={'sent': 965, 'pending': 5, 'dead_letter': 0, 'done': 0} otel_files=2
+2026-11-07T19:58:20Z progress t+3479s ledger_tools=987 sends={'201': 979} bridge={'sent': 979, 'pending': 5, 'dead_letter': 0, 'done': 0} otel_files=2
+2026-11-07T19:58:50Z progress t+3509s ledger_tools=995 sends={'201': 985} bridge={'sent': 985, 'pending': 4, 'dead_letter': 0, 'done': 0} otel_files=2
+2026-11-07T19:59:20Z progress t+3539s ledger_tools=1003 sends={'201': 991} bridge={'sent': 991, 'pending': 9, 'dead_letter': 0, 'done': 0} otel_files=2
+2026-11-07T19:59:50Z progress t+3569s ledger_tools=1010 sends={'201': 996} bridge={'ready': 1, 'sent': 996, 'pending': 9, 'dead_letter': 0, 'done': 0} otel_files=2
+2026-11-07T20:00:20Z progress t+3599s ledger_tools=1036 sends={'201': 1028} bridge={'sent': 1028, 'pending': 5, 'dead_letter': 0, 'done': 0} otel_files=2
+2026-11-07T20:00:50Z progress t+3629s ledger_tools=1036 sends={'201': 1028} bridge={'sent': 1028, 'pending': 5, 'dead_letter': 0, 'done': 0} otel_files=2
+2026-11-07T20:01:20Z progress t+3659s ledger_tools=1036 sends={'201': 1028} bridge={'sent': 1028, 'pending': 5, 'dead_letter': 0, 'done': 0} otel_files=2
+2026-11-07T20:01:50Z progress t+3689s ledger_tools=1036 sends={'201': 1028} bridge={'sent': 1028, 'pending': 5, 'dead_letter': 0, 'done': 0} otel_files=2
+2026-11-07T20:02:20Z progress t+3719s ledger_tools=1036 sends={'201': 1031} bridge={'sent': 1031, 'pending': 2, 'dead_letter': 0, 'done': 0} otel_files=2
+2026-11-07T20:02:50Z progress t+3749s ledger_tools=1036 sends={'201': 1031} bridge={'sent': 1031, 'pending': 2, 'dead_letter': 0, 'done': 0} otel_files=2
+== generate exit 0
+2026-11-07T20:02:57Z event generator_done {"ledger_tools": 1036, "rc": 0}
+== settle
+2026-11-07T20:02:57Z stage settle begins
+== settle exit 0
+== stop
+2026-11-07T20:22:57Z stage stop begins
+2026-11-07T20:22:57Z event collector_stopped {"rc": 0}
+2026-11-07T20:23:13Z event bridge_down {"how": "final_sigterm", "rc": 0}
+2026-11-07T20:23:13Z bridge final counts {'sent': 1033, 'pending': 0, 'dead_letter': 0, 'done': 0} sends={'201': 1033}
+== stop exit 0
+2026-11-07T20:23:13Z event rotation_summary {"bridge_file_replaced_while_stopped_lines": 0, "bridge_followed_rotation_log_lines": 1, "rotated_files": ["genai-traces-2026-11-07T19-44-35.362.jsonl"], "rotations_deferred_chaos": [{"done": 1794080675.4706128, "kind": "outage", "size": 562224, "t": 1794079521.080778}], "sigterms": [{"backlog": 4, "exit_s": 0.114, "kind": "scheduled_term", "rc": 0}, {"backlog": 21, "exit_s": 0.114, "how": "exited on SIGTERM", "outbox_ready": 21, "rc": 0}]}
+== reconcile
+2026-11-07T20:23:13Z stage reconcile begins
+2026-11-07T20:29:01Z reconcile pull +120s {'total_elements': 28982, 'page_size': 100, 'total_pages': 290, 'unique_rows': 28982, 'pages': 291, 'after_s': 120, 'soak_rows': 1033, 'soak_rows_in_window': 1033, 'matched': 1033}
+2026-11-07T20:43:08Z reconcile pull +720s {'total_elements': 29200, 'page_size': 100, 'total_pages': 292, 'unique_rows': 29200, 'pages': 292, 'after_s': 720, 'soak_rows': 1033, 'soak_rows_in_window': 1033, 'matched': 1033}
+2026-11-07T20:43:09Z reconcile verdict PASS: once=1033/1036 missing=3 twice=0 mismatch=0 extras=0 dead_letter=0
+== reconcile exit 0
+== key_scan
+2026-11-07T20:43:10Z stage key_scan begins
+2026-11-07T20:43:10Z key hygiene {"argv_hits_at_end": 0, "files_scanned": 21, "files_with_key_material": 0, "paths": []}
+== key_scan exit 0
+== done
+2026-11-07T20:43:10Z supervisor finished rc=0
+2026-11-07T20:43:15Z another soak or mutmut still running: the last one out powers off
