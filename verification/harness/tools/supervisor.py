@@ -475,10 +475,34 @@ def verdict(once, expected, twice, mismatch, extras, dropped, upstream_lost=0, b
     """PASS only if every span that reached the collector billed exactly once, no stray or wrong rows, and every
     planned chaos event ran. upstream_lost = spans the app failed to export that the collector never wrote and the
     bridge never saw (is_upstream_lost); they are reported in RESULT.md and excluded from what the bridge owes.
-    body_mismatch = events whose outbox body disagrees with the ledger on toolId/timestamp/durationMs/success, the
-    only per-event check of durationMs and success; any one fails the run."""
+    body_mismatch = events whose outbox body disagrees with the ledger on toolId/timestamp/durationMs/success or on
+    attribution (agent/agenticJobId/organizationName/productName), the only per-event check of those fields (line
+    items return none of them but product); any one fails the run."""
     return "PASS" if (once == expected - upstream_lost and not twice and not mismatch and not extras and not dropped
                       and not body_mismatch) else "FAIL"
+
+
+# Outbox-body attribution field -> the ledger emit key holding what the documented rule gives (generator.py
+# expected_attribution). A key missing from the ledger (a ledger from before attribution) means absent from the body.
+ATTRIBUTION_FIELDS = (("agent", "agent"), ("agenticJobId", "job_id"), ("organizationName", "organization"),
+                      ("productName", "product"))
+
+
+def body_mismatch_fields(b, e):
+    """The fields where the bridge's outbox body b disagrees with ledger emit e."""
+    bad = []
+    if b.get("toolId") != e["tool"]:
+        bad.append("toolId")
+    if b.get("timestamp") != iso(e["end_ns"] // 1_000_000):
+        bad.append("timestamp")
+    if b.get("durationMs") != e["duration_ms"]:
+        bad.append("durationMs")
+    if b.get("success") != e["success"]:
+        bad.append("success")
+    for field, key in ATTRIBUTION_FIELDS:
+        if b.get(field) != e.get(key):
+            bad.append(field)
+    return bad
 
 
 def is_upstream_lost(why):
@@ -751,23 +775,16 @@ def reconcile(root, rk, log, pulls, down_intervals, final_counts, suffix):
     for r in soak_rows:
         by_tid.setdefault(r.get("transactionId"), []).append(r)
 
-    once, missing, twice, mismatch, body_mismatch = [], [], [], [], []
+    once, missing, twice, mismatch, body_mismatch, live_product = [], [], [], [], [], []
     for tid, e in expected.items():
         got = by_tid.get(tid, [])
         exp_ms = e["end_ns"] // 1_000_000
         b = outbox.get(tid, (None, None))[0]
         if b is not None:
-            bad = []
-            if b.get("toolId") != e["tool"]:
-                bad.append("toolId")
-            if b.get("timestamp") != iso(exp_ms):
-                bad.append("timestamp")
-            if b.get("durationMs") != e["duration_ms"]:
-                bad.append("durationMs")
-            if b.get("success") != e["success"]:
-                bad.append("success")
+            bad = body_mismatch_fields(b, e)
             if bad:
-                body_mismatch.append({"tid": tid, "fields": bad})
+                body_mismatch.append({"tid": tid, "fields": bad,
+                                      "attribution": {f: [b.get(f), e.get(k)] for f, k in ATTRIBUTION_FIELDS if f in bad}})
         if len(got) == 0:
             why = {"tid": tid, "tool": e["tool"], "end": iso(exp_ms), "span_id": e["span_id"]}
             sid = e["span_id"]
@@ -797,6 +814,8 @@ def reconcile(root, rk, log, pulls, down_intervals, final_counts, suffix):
             mismatch.append({"tid": tid, "diff": bad})
         elif len(got) == 1:
             once.append(tid)
+            # information only, never gating: what Revenium recorded as product, beside what the bridge sent
+            live_product.append({"tid": tid, "live": r.get("product"), "sent": (b or {}).get("productName")})
     extras = [{"tid": r.get("transactionId"), "toolId": r.get("toolId"), "timestamp": r.get("timestamp")}
               for r in soak_rows if r.get("transactionId") not in expected
               and win_lo <= (ts_ms(r.get("timestamp")) or 0) <= win_hi]
@@ -853,6 +872,13 @@ def reconcile(root, rk, log, pulls, down_intervals, final_counts, suffix):
         "tids_posted": len(sends),
         "tids_posted_more_than_once": sum(1 for v in sends.values() if len(v) > 1),
         "bridge_body_mismatches": body_mismatch,
+        "live_product": {
+            "note": "information only, not part of the verdict: Revenium's line-item product per row billed once, "
+                    "beside the productName the bridge sent",
+            "rows_with_product": sum(1 for x in live_product if x["live"] is not None),
+            "equal_to_sent": sum(1 for x in live_product if x["live"] == x["sent"]),
+            "rows": live_product,
+        },
         "billed_exactly_once": len(once),
         "missing": missing,
         "billed_twice": twice,
@@ -905,7 +931,12 @@ def write_result(root, result, suffix):
     L.append(f"- Billed twice: {len(result['billed_twice'])}")
     L.append(f"- Value mismatches: {len(result['value_mismatches'])}")
     L.append(f"- Extras (@SOAK@_ rows in window not in the ledger): {len(result['extras'])}")
-    L.append(f"- Bridge-side body mismatches vs ledger (toolId/timestamp/durationMs/success): {len(result['bridge_body_mismatches'])}")
+    L.append(f"- Bridge-side body mismatches vs ledger (toolId/timestamp/durationMs/success/"
+             f"agent/agenticJobId/organizationName/productName): {len(result['bridge_body_mismatches'])}")
+    lp = result.get("live_product") or {}
+    if lp:
+        L.append(f"- Revenium line-item product (information only, not in the verdict): {lp['rows_with_product']} of "
+                 f"{len(lp['rows'])} rows billed once carry one; {lp['equal_to_sent']} equal the productName sent")
     L.append(f"- Dead-letter rows: {result['bridge_dead_letter']}")
     L.append(f"- POST statuses: {result['post_status_histogram']}; transactionIds posted: {result['tids_posted']}, "
              f"posted more than once: {result['tids_posted_more_than_once']}")
@@ -919,7 +950,8 @@ def write_result(root, result, suffix):
                      f"{('dead_letter=' + json.dumps(m['dead_letter'])) if 'dead_letter' in m else ''} "
                      f"{('rotated_while_down=' + str(m['file_rotated_while_bridge_down'])) if 'file_rotated_while_bridge_down' in m else ''}")
         L.append("")
-    for k, title in (("billed_twice", "Billed twice"), ("value_mismatches", "Value mismatches"), ("extras", "Extras")):
+    for k, title in (("billed_twice", "Billed twice"), ("value_mismatches", "Value mismatches"), ("extras", "Extras"),
+                     ("bridge_body_mismatches", "Bridge-side body mismatches")):
         if result[k]:
             L.append(f"### {title}\n")
             for m in result[k][:200]:
@@ -929,6 +961,11 @@ def write_result(root, result, suffix):
     L.append("Line items do not return durationMs. It is checked per event against the bridge's outbox body "
              "(above) and per tool against analytics tool-latency (average of non-zero durations; "
              "Revenium leaves 0 ms out).\n")
+    L.append("## Attribution\n")
+    L.append("Line items return no agent, agenticJobId or organizationName, so attribution is checked per event "
+             "against the bridge's outbox body: agent, agenticJobId, organizationName and productName must equal what "
+             "the generator's ledger says the README's rule gives (a field absent from the ledger must be absent from "
+             "the body). Revenium's own product per row is recorded in result.json (live_product), information only.\n")
     L.append("## Analytics per tool (comparison only)\n")
     L.append(f"startDate {result['analytics_raw']['startDate']} endDate {result['analytics_raw']['endDate']}\n")
     L.append("| tool | ledger count | analytics count | ledger success % | analytics success | ledger avg ms (non-zero) | analytics latency |")
