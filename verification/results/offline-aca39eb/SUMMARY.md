@@ -16,3 +16,5 @@ XFAIL: test_gaps_load.py::test_two_rotations_inside_one_post_lose_the_middle_fil
 2,985 mutants: 2,329 killed, 646 survived, 9 timeout, 1 no tests. Score 78.0% killed/total (78.3% counting timeouts).
 6 boxes x 2 children, job wall 1,521 s (25.4 min), 19:08-19:34Z. All 6 shards generated the identical mutant set (same md5 of names).
 Triage of changed-line survivors: see mut/TRIAGE.md.
+
+**Correction (added later):** "3 tests hidden" counts test functions. One of them is parametrized, so the parity overlay runs 4 tests. See ../matrix-db25a5e/RESULT.md.
