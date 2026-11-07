@@ -59,7 +59,7 @@ tar -xzf "otelcol-contrib_${V}_linux_amd64.tar.gz" otelcol-contrib
 - a **read key** (`rev_rk_...`), which the reconciliation uses for GETs only: line items at `GET /profitstream/v2/api/sources/metrics/tool/events?teamId=...` (header `x-api-key`) and analytics at `GET /api/v2/analytics/{top-tools-by-call-count,tool-success-rate,tool-latency}` (`Authorization: Bearer`);
 - the **team id** those keys belong to. It goes in `REVENIUM_TEAM_ID` or `--team-id`. The supervisor exits with code 2 before reading any key if the id is missing, and it accepts only letters, digits, `-` and `_`.
 
-Use a team with no other traffic. The reconciliation pages through every tool-event line item in the team and keeps the ones with this instance's prefix. It asks for 500 a page, but Revenium answered with 100 a page in every recorded run, and it stops after 400 pages, so it can read about 40,000 rows. The recorded team already held about 30,000. Other traffic slows that down, and a busy team will hit the limit. Use a fresh team, or watch the `total_elements` in the result's pull lines.
+Use a team with no other traffic. The reconciliation pages through every tool-event line item in the team and keeps the ones with this instance's prefix. It asks for 500 a page, but Revenium answered with 100 a page in every recorded run, and it stops after 401 pages, so it can read about 40,000 rows. The recorded team already held about 30,000. Other traffic slows that down, and a busy team will hit the limit. Use a fresh team, or watch the `total_elements` in the result's pull lines.
 
 ## 2. Configuration
 
@@ -99,7 +99,7 @@ verification/harness/prepare.sh soak1 14391 "$H/soak1"          # NAME PORT DEST
 
 `NAME` is 2 to 24 lowercase letters and digits, starting with a letter. It becomes the tool prefix (`soak1_lookup`, `soak1_search`, `soak1_fetch`, `soak1_compute`, `soak1_write`, `soak1_delegate`). The reconciliation counts only rows with that prefix, so pick a name no real tool in the team starts with. `PORT` is the collector's OTLP/HTTP port on 127.0.0.1. `prepare.sh` copies `git archive <ref> src`, so it tests a **commit**: uncommitted changes are not in the instance. It refuses if `DEST` exists. It also checks that the harness's transactionId namespace equals the bridge's `TOOL_EVENT_NAMESPACE`, and the supervisor checks this again at start.
 
-### Rehearse first (7 minutes of spans, about 13 minutes in all)
+### Rehearse first (7 minutes of spans, about 15 minutes in all)
 
 ```bash
 set -euo pipefail
@@ -207,7 +207,7 @@ The files under the root:
 - `state/state.db`: the bridge's state;
 - `otel/`: the collector's output.
 
-All are written with umask 077.
+Files are written with umask 077.
 
 ## 5. The chaos kinds
 
@@ -240,7 +240,7 @@ Every generated tool span becomes one tool event sent to Revenium with the meter
 |---|---|---|
 | `smoke` | up to 250 | tens |
 | `rehearse` | up to 600 | 481 |
-| `hour` | up to 2,600 | 1,036 and 1,259 (two seeds) |
+| `hour` | up to 2,600 | 1,036 and 1,259 (two instances, schedules 150 s apart) |
 | `full` | up to 8,000 | 2,644 (run before the harness was packaged, same profile) |
 | load test | about 4,900 at most (the generators' caps) | 4,654 |
 

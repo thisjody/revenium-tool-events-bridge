@@ -1,0 +1,70 @@
+== setup
+2026-11-07T22:09:23Z stage setup begins
+2026-11-07T22:09:23Z event supervisor {"bridge_src": "~/scratch/rteb-runningmd2/rteb/clean1/bridge/src", "busy_guard": false, "otelcol": "~/scratch/rteb-runningmd2/rteb/bin/otelcol-contrib", "pid": 51597, "power_off": false, "profile": "rehearse", "python": "~/scratch/rteb-runningmd2/rteb/venv/bin/python", "seed": 7}
+== setup exit 0
+2026-11-07T22:09:23Z event plan {"chaos": [[40, "kill", 3.0], [80, "kill_mid_send", 2.0], [120, "term", 2.0], [160, "outage", 45.0], [260, "collector_restart", 2.0], [300, "kill", 2.0]], "duration_s": 420, "max_tools": 600, "max_wait_s": 60, "profile": "rehearse", "rotation_mb": 1}
+== collector_start
+2026-11-07T22:09:23Z stage collector_start begins
+2026-11-07T22:09:24Z event collector_up {"pid": 51598}
+== collector_start exit 0
+== bridge_start
+2026-11-07T22:09:24Z stage bridge_start begins
+2026-11-07T22:09:24Z event bridge_up {"pid": 51611}
+== bridge_start exit 0
+2026-11-07T22:09:26Z event argv_scan {"hits": 0}
+== generate
+2026-11-07T22:09:26Z stage generate begins
+2026-11-07T22:09:26Z event generator_up {"pid": 51612}
+2026-11-07T22:09:56Z progress t+30s ledger_tools=51 sends={'201': 44} bridge={'sent': 44, 'pending': 1, 'dead_letter': 0, 'done': 0} otel_files=1
+2026-11-07T22:10:06Z event bridge_down {"how": "sigkill", "rc": -9}
+2026-11-07T22:10:09Z event bridge_up {"pid": 51706}
+2026-11-07T22:10:26Z progress t+60s ledger_tools=90 sends={'201': 87} bridge={'sent': 87, 'pending': 3, 'dead_letter': 0, 'done': 0} otel_files=1
+2026-11-07T22:10:49Z event bridge_down {"how": "sigkill_mid_send", "rc": -9}
+2026-11-07T22:10:51Z event bridge_up {"pid": 51747}
+2026-11-07T22:10:56Z progress t+90s ledger_tools=109 sends={'201': 109} bridge={'sent': 109, 'pending': 0, 'dead_letter': 0, 'done': 0} otel_files=1
+2026-11-07T22:11:27Z event bridge_down {"how": "sigterm", "rc": 0}
+2026-11-07T22:11:27Z progress t+120s ledger_tools=140 sends={'201': 138} bridge={'sent': 138, 'pending': 1, 'dead_letter': 0, 'done': 0} otel_files=1
+2026-11-07T22:11:29Z event bridge_up {"pid": 51787}
+2026-11-07T22:11:57Z progress t+151s ledger_tools=193 sends={'201': 187} bridge={'sent': 187, 'pending': 6, 'dead_letter': 0, 'done': 0} otel_files=1
+2026-11-07T22:12:06Z event bridge_down {"how": "sigkill_outage_start", "rc": -9}
+2026-11-07T22:12:27Z progress t+181s ledger_tools=226 sends={'201': 192} bridge={'sent': 192, 'pending': 4, 'dead_letter': 0, 'done': 0} otel_files=1
+2026-11-07T22:12:51Z event bridge_up {"pid": 51908}
+2026-11-07T22:12:54Z event bridge_down {"how": "sigterm_under_backlog", "rc": 0}
+2026-11-07T22:12:54Z event sigterm_under_backlog {"backlog": 19, "exit_s": 0.114, "how": "exited on SIGTERM", "outbox": {"dead_letter": 0, "done": 0, "pending": 3, "ready": 12, "sent": 225}, "rc": 0}
+2026-11-07T22:12:55Z event bridge_up {"pid": 51913}
+2026-11-07T22:12:57Z progress t+211s ledger_tools=247 sends={'201': 244} bridge={'sent': 244, 'pending': 0, 'dead_letter': 0, 'done': 0} otel_files=1
+2026-11-07T22:13:27Z progress t+241s ledger_tools=291 sends={'201': 290} bridge={'sent': 290, 'pending': 0, 'dead_letter': 0, 'done': 0} otel_files=1
+2026-11-07T22:13:46Z event collector_stopped {"rc": 0}
+2026-11-07T22:13:49Z event collector_up {"pid": 52411}
+2026-11-07T22:13:57Z progress t+271s ledger_tools=339 sends={'201': 329} bridge={'ready': 1, 'sent': 329, 'pending': 2, 'dead_letter': 0, 'done': 0} otel_files=1
+2026-11-07T22:14:26Z event bridge_down {"how": "sigkill", "rc": -9}
+2026-11-07T22:14:27Z progress t+301s ledger_tools=386 sends={'201': 371} bridge={'sent': 371, 'pending': 3, 'dead_letter': 0, 'done': 0} otel_files=1
+2026-11-07T22:14:28Z event bridge_up {"pid": 52515}
+2026-11-07T22:14:57Z progress t+331s ledger_tools=420 sends={'201': 412} bridge={'sent': 412, 'pending': 1, 'dead_letter': 0, 'done': 0} otel_files=1
+2026-11-07T22:15:27Z progress t+361s ledger_tools=420 sends={'201': 412} bridge={'sent': 412, 'pending': 1, 'dead_letter': 0, 'done': 0} otel_files=1
+2026-11-07T22:15:57Z progress t+391s ledger_tools=422 sends={'201': 413} bridge={'sent': 413, 'pending': 0, 'dead_letter': 0, 'done': 0} otel_files=1
+2026-11-07T22:16:27Z progress t+421s ledger_tools=481 sends={'201': 466} bridge={'ready': 3, 'sent': 466, 'pending': 5, 'dead_letter': 0, 'done': 0} otel_files=1
+== generate exit 0
+2026-11-07T22:16:42Z event generator_done {"ledger_tools": 481, "rc": 0}
+== settle
+2026-11-07T22:16:42Z stage settle begins
+== settle exit 0
+== stop
+2026-11-07T22:18:12Z stage stop begins
+2026-11-07T22:18:12Z event collector_stopped {"rc": 0}
+2026-11-07T22:18:28Z event bridge_down {"how": "final_sigterm", "rc": 0}
+2026-11-07T22:18:28Z bridge final counts {'sent': 474, 'pending': 0, 'dead_letter': 0, 'done': 0} sends={'201': 474}
+== stop exit 0
+2026-11-07T22:18:28Z event rotation_summary {"bridge_file_replaced_while_stopped_lines": 0, "bridge_followed_rotation_log_lines": 0, "rotated_files": [], "rotations_deferred_chaos": [], "sigterms": [{"backlog": 2, "exit_s": 0.917, "kind": "scheduled_term", "rc": 0}, {"backlog": 19, "exit_s": 0.114, "how": "exited on SIGTERM", "outbox_ready": 12, "rc": 0}]}
+== reconcile
+2026-11-07T22:18:28Z stage reconcile begins
+2026-11-07T22:22:04Z reconcile pull +60s {'total_elements': 30661, 'page_size': 100, 'total_pages': 307, 'unique_rows': 30661, 'pages': 307, 'after_s': 60, 'soak_rows': 474, 'soak_rows_in_window': 474, 'matched': 474}
+2026-11-07T22:28:28Z reconcile pull +150s {'total_elements': 30661, 'page_size': 100, 'total_pages': 307, 'unique_rows': 30661, 'pages': 307, 'after_s': 150, 'soak_rows': 474, 'soak_rows_in_window': 474, 'matched': 474}
+2026-11-07T22:28:29Z reconcile verdict PASS: once=474/481 missing=7 twice=0 mismatch=0 extras=0 dead_letter=0
+== reconcile exit 0
+== key_scan
+2026-11-07T22:28:29Z stage key_scan begins
+2026-11-07T22:28:29Z key hygiene {"argv_hits_at_end": 0, "files_scanned": 36, "files_with_key_material": 0, "paths": []}
+== key_scan exit 0
+== done
+2026-11-07T22:28:29Z supervisor finished rc=0
