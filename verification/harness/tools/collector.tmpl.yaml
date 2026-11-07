@@ -1,0 +1,62 @@
+# Soak collector: the repo recipe's processors VERBATIM (bridge commit 41e314d),
+# with the Revenium OTLP exporter removed (only the bridge's file pipeline runs,
+# so the collector never holds a key) and a small rotation size for the soak.
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: 127.0.0.1:@PORT@
+
+processors:
+  transform/strip_content:
+    error_mode: propagate
+    trace_statements:
+      - context: resource
+        statements:
+          - keep_matching_keys(resource.attributes, "^(service\\.(name|namespace|version|instance\\.id)|deployment\\.environment(\\.name)?|cloud\\.region|telemetry\\.sdk\\.(name|language|version)|host\\.name|gen_ai\\.(provider\\.name|system)|revenium\\.(organization\\.name|product\\.name|subscription\\.id|subscriber\\.(id|email)|system\\.fingerprint|agent\\.name|task\\.type|trace\\.(type|name)|transaction\\.name|squad\\.(id|name|role)|job\\.(id|name|type|version)|operation\\.subtype|retry\\.number|request\\.stream|middleware\\.source))$")
+      - context: scope
+        statements:
+          - delete_matching_keys(scope.attributes, ".*")
+      - context: span
+        statements:
+          - keep_matching_keys(span.attributes, "^(gen_ai\\.(operation\\.name|provider\\.name|system|request\\.(model|temperature)|response\\.(model|id|finish_reasons)|usage\\.[a-z_.]+_tokens|agent\\.(name|id)|tool\\.(name|type|call\\.id))|revenium\\.(organization\\.name|product\\.name|subscription\\.id|subscriber\\.(id|email)|system\\.fingerprint|agent\\.name|task\\.type|trace\\.(type|name)|transaction\\.name|squad\\.(id|name|role)|job\\.(id|name|type|version)|operation\\.subtype|retry\\.number|request\\.stream|middleware\\.source)|error\\.type|http\\.response\\.status_code)$")
+          - set(span.status.message, "")
+          - set(span.trace_state, "")
+      - context: spanevent
+        statements:
+          - keep_keys(spanevent.attributes, ["exception.type"])
+
+  transform/agent_name:
+    error_mode: ignore
+    trace_statements:
+      - context: span
+        statements:
+          - set(attributes["revenium.agent.name"], attributes["gen_ai.agent.name"]) where attributes["gen_ai.agent.name"] != nil and attributes["revenium.agent.name"] == nil
+
+  # Span events other than "exception" go: they carry message content.
+  # Exception events stay, stripped above to exception.type alone.
+  filter/drop_span_events:
+    error_mode: ignore
+    traces:
+      spanevent:
+        - 'name != "exception"'
+
+  batch: {}
+
+exporters:
+  file/tool_bridge:
+    path: @FILE@
+    format: json
+    rotation:
+      max_megabytes: @MAXMB@
+      max_backups: 200
+
+service:
+  telemetry:
+    metrics:
+      level: none
+  pipelines:
+    traces/tool_bridge:
+      receivers: [otlp]
+      processors: [transform/strip_content, transform/agent_name, filter/drop_span_events]
+      exporters: [file/tool_bridge]

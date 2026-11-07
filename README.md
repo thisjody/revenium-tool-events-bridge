@@ -186,6 +186,8 @@ uv run --extra test pytest -q                                            # the s
 uv run --extra test --with revenium-python-sdk --with respx python -m pytest -q    # plus parity with Revenium's own SDK (4 more tests)
 ```
 
+To rerun the live soak and load checks against your own Revenium account, see [verification/RUNNING.md](verification/RUNNING.md).
+
 What the tests check:
 - every event is valid against the published schema, closed to unknown fields;
 - every event uses only fields the SDK itself sends (its real POST, caught with respx), with the same JSON types;
