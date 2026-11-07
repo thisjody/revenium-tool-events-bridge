@@ -86,7 +86,7 @@ def main(argv=None) -> int:
     sub = p.add_subparsers(dest="mode", required=True)
     for mode, help_ in (
         ("tail", "follow the file"),
-        ("once", "read the file, send everything (tool spans whose agent span is missing go unattributed), exit"),
+        ("once", "read the file, send everything (tool spans whose ancestor spans are missing go with what is known), exit"),
     ):
         sp = sub.add_parser(mode, help=help_)
         sp.add_argument("--input", required=True, help="OTel Collector file exporter output (OTLP/JSON lines)")

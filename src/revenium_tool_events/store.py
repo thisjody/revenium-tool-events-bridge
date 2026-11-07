@@ -339,7 +339,8 @@ class Store:
         ``first_post``: the refused POST was the event's first since its window started, so
         nothing earlier can be stored and the row keeps no first attempt. Otherwise an earlier
         attempt (a timeout, a 5xx, a POST cut off by a crash) may have reached Revenium: the row
-        keeps its first attempt, and with it requeue's refusal past the window.
+        keeps its first attempt (``created`` when none was recorded), and with it requeue's
+        refusal past the window.
         """
         self._move_to_dead_letter("transaction_id=?", (transaction_id,), status, code, reason, now, attempted=1,
                                   keep_first_attempt=not first_post)
@@ -365,7 +366,10 @@ class Store:
                 "SELECT transaction_id, body, COALESCE(?, last_status), COALESCE(?, last_code), ?, "
                 # A POST cut off by a crash left next_attempt set but attempts at 0. It may have
                 # landed, so it counts as an attempt, or requeue would treat the event as never sent.
-                f"MAX(attempts + ?, next_attempt > 0), created, ?, CASE WHEN ? THEN first_attempt ELSE 0 END "
+                # An event attempted with no first attempt recorded (0.1.0, or a version before
+                # first_attempt) dates its window from `created`, as requeue would.
+                f"MAX(attempts + ?, next_attempt > 0), created, ?, CASE WHEN ? THEN (CASE WHEN first_attempt > 0 "
+                f"THEN first_attempt WHEN next_attempt > 0 THEN created ELSE 0 END) ELSE 0 END "
                 f"FROM outbox WHERE state='ready' AND ({where})",
                 (status, code, reason, attempted, now, int(keep_first_attempt)) + args,
             )
