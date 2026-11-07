@@ -29,6 +29,7 @@ in the outbox, and nothing here raises into the process that produced the spans.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -113,7 +114,10 @@ class Config:
 
 _WAIT = object()
 HARD_CEILING_FACTOR = 10  # uncapped passes still trim beyond max_outbox * this
-_TAIL = 64  # bytes of the last line read, kept to recognise the file at the stored offset
+# Bytes at the end of the last line read whose SHA-256 is kept to recognise the file at the stored
+# offset. Most lines are shorter, so it covers the whole line, span ids and times included; the last
+# 64 bytes of two exports are often the same. Bounded, so the check stays O(1) per read.
+_TAIL = 64 * 1024
 
 
 class Bridge:
@@ -521,17 +525,18 @@ class Bridge:
         """The open file no longer holds what was read up to the stored offset.
 
         Judged on the open handle. A size below the offset is a truncation; so is a
-        size at or past it whose bytes just before the offset differ from the last
-        ones read: the file was truncated and written again before this poll.
+        size at or past it whose bytes just before the offset don't match the
+        fingerprint of the last ones read: the file was truncated and written again
+        before this poll.
         """
         offset = self.store.offset()
         if os.fstat(self._fh.fileno()).st_size < offset:
             return True
-        tail = self.store.tail()
-        if not offset or not tail or len(tail) > offset:
+        n, digest = self.store.tail()
+        if not offset or not n or n > offset:
             return False
-        self._fh.seek(offset - len(tail))
-        return self._fh.read(len(tail)) != tail
+        self._fh.seek(offset - n)
+        return hashlib.sha256(self._fh.read(n)).hexdigest() != digest
 
     def process_file(self, path: str) -> int:
         """Ingest every complete line after the stored position; returns lines read."""

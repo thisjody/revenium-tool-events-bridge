@@ -16,7 +16,8 @@ Tables:
            ``revenium-tool-events dead-letter --requeue`` can send it again.
   done     the keys of sent and dead-lettered events pruned from the outbox,
            kept 30 days so a late duplicate span isn't queued, and billed, again.
-  meta     the input file id, offset, and the last bytes read before the offset.
+  meta     the input file id, offset, and a fingerprint (length and SHA-256) of the
+           last bytes read before the offset.
 
 Everything one input line changes is written in a single transaction together
 with the new offset, so a crash replays the line or doesn't, never half of it.
@@ -24,6 +25,7 @@ with the new offset, so a crash replays the line or doesn't, never half of it.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import sqlite3
@@ -179,13 +181,22 @@ class Store:
         self.db.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('offset', ?)", (str(offset),))
 
     def set_tail(self, tail: bytes) -> None:
-        """The last bytes read before the offset, so a truncation the file has already regrown
-        past is still told from an append. Empty: don't check."""
-        self.db.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('tail', ?)", (tail.hex(),))
+        """Fingerprint the last bytes read before the offset (their length and SHA-256), so a
+        truncation the file has already regrown past is still told from an append. Empty: don't check."""
+        value = f"{len(tail)}:{hashlib.sha256(tail).hexdigest()}" if tail else ""
+        self.db.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('tail_sha256', ?)", (value,))
+        self.db.execute("DELETE FROM meta WHERE key='tail'")
 
-    def tail(self) -> bytes:
+    def tail(self) -> Tuple[int, str]:
+        """(length, SHA-256 hex) of the last bytes read before the offset; (0, '') when none."""
+        row = self.db.execute("SELECT value FROM meta WHERE key='tail_sha256'").fetchone()
+        if row and row[0]:
+            n, digest = row[0].split(":", 1)
+            return int(n), digest
+        # A state file from before the fingerprint was a hash keeps the raw bytes.
         row = self.db.execute("SELECT value FROM meta WHERE key='tail'").fetchone()
-        return bytes.fromhex(row[0]) if row else b""
+        raw = bytes.fromhex(row[0]) if row else b""
+        return (len(raw), hashlib.sha256(raw).hexdigest()) if raw else (0, "")
 
     def file_id(self) -> str:
         row = self.db.execute("SELECT value FROM meta WHERE key='file_id'").fetchone()
