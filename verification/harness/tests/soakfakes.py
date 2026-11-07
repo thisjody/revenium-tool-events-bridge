@@ -271,7 +271,8 @@ class Ok:
     def send(self, transaction_id, body):
         return SendResult(SENT, 201)
 
-# Only the library surface tail mode itself uses: no CLI helper, no Config flag. Pacing sleeps are skipped.
+# Ingest and flush as tail mode does, without the CLI or any Config flag. Pacing sleeps are skipped; no
+# tick(), so the wait-expiry path is not run here.
 b = Bridge(Store(state), Ok(), sleep=lambda s: None)
 
 def flush_all(b):
@@ -284,8 +285,9 @@ with open(lines, "rb") as f:
         off += len(line)
         b.ingest_line(line, off)
         flush_all(b)
-b.drain()
-flush_all(b)
+# No drain(): tail mode never calls it. Every parent is in the file, so nothing may still be pending.
+left = b.store.pending()
+assert not left, 'still pending after the whole file: %d' % len(left)
 b.close()
 '''
 

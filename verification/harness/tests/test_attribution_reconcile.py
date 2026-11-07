@@ -123,7 +123,49 @@ def test_an_attribution_field_absent_from_the_ledger_must_be_absent_from_the_bod
     # a ledger from before attribution (no job/org/product keys) expects none in the body
     old = {k: v for k, v in e.items() if k not in ("job_id", "organization", "product")}
     assert sup.body_mismatch_fields(body, old) == []
-    assert sup.body_mismatch_fields(dict(body, productName="x"), old) == ["productName"]
+
+
+def test_a_ledger_from_before_attribution_is_checked_on_the_old_four_fields_only(tmp_path, monkeypatch):
+    # A recheck of a run made before attribution must not flip its verdict: that generator never recorded what the
+    # bridge should send (its "agent" was only the invoke_agent's name), so only toolId/timestamp/durationMs/success.
+    sup, root = load(tmp_path, monkeypatch)
+    old = {"tool": "soak5t_lookup", "end_ns": 1_762_000_000_123_000_000, "duration_ms": 5, "success": True,
+           "agent": "soak5t_planner"}
+    body = {"toolId": "soak5t_lookup", "timestamp": sup.iso(1_762_000_000_123), "durationMs": 5, "success": True}
+    assert sup.body_mismatch_fields(body, old) == []
+    assert sup.body_mismatch_fields(dict(body, productName="x", agent="y"), old) == []
+    assert sup.body_mismatch_fields(dict(body, success=False), old) == ["success"]
+
+
+def test_a_span_the_bridge_logged_as_wait_expired_is_listed_not_failed_on_attribution(tmp_path, monkeypatch):
+    # README: a tool span whose ancestor never arrives in time is sent with what is known. A kill or outage can run
+    # a late agent's wait out while the bridge is down, so that span's attribution can't follow the full-chain rule.
+    # It is listed (with sent and expected) instead of failing the run; every other field is still checked.
+    sup, root = _soak(tmp_path, monkeypatch, os.path.join(F.REPO, "src"))
+    emits = {e["span_id"]: e for e in F.ledger_emits(str(root / "ledger.jsonl"))}
+    sid = next(s for s, e in sorted(emits.items()) if e["job_id"])
+    tid = str(sup.uuid.uuid5(sup.NS, f"{emits[sid]['trace_id']}:{sid}"))
+    db = sqlite3.connect(str(root / "state" / "state.db"))
+    b = json.loads(db.execute("SELECT body FROM outbox WHERE transaction_id=?", (tid,)).fetchone()[0])
+    for k in ("agenticJobId", "organizationName", "productName"):
+        b.pop(k, None)
+    db.execute("UPDATE outbox SET body=? WHERE transaction_id=?", (json.dumps(b), tid))
+    db.commit()
+    db.close()
+    (root / "logs").mkdir(exist_ok=True)
+    (root / "logs" / "bridge.log").write_text(
+        f"2026-11-07 10:00:00,000 INFO tool span {sid}: an ancestor span never arrived; sending with what is known\n")
+    r = _reconcile(sup, root, monkeypatch)
+    assert r["verdict"] == "PASS", r["bridge_body_mismatches"]
+    assert [x["tid"] for x in r["attribution_wait_expired"]] == [tid]
+    assert r["bodies_checked"] == r["ledger_tool_spans"]
+    # the exemption is attribution only
+    db = sqlite3.connect(str(root / "state" / "state.db"))
+    db.execute("UPDATE outbox SET body=? WHERE transaction_id=?", (json.dumps(dict(b, success=not b["success"])), tid))
+    db.commit()
+    db.close()
+    r = _reconcile(sup, root, monkeypatch)
+    assert r["verdict"] == "FAIL" and [m["fields"] for m in r["bridge_body_mismatches"]] == [["success"]]
 
 
 def test_live_product_is_recorded_per_row_and_never_gates(tmp_path, monkeypatch):

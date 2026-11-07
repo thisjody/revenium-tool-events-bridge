@@ -56,6 +56,10 @@ def test_sub_agents_carry_none_or_their_own(gen_run):
     none = [s for s in subs if not any(k in s.attributes for k in (F.JOB, F.ORG, F.PROD))]
     own = [s for s in subs if any(k in s.attributes for k in (F.JOB, F.ORG, F.PROD))]
     assert none and own
+    full = [s for s in own if all(k in s.attributes for k in (F.JOB, F.ORG, F.PROD))]
+    some = [s for s in own if not all(k in s.attributes for k in (F.JOB, F.ORG, F.PROD))]
+    assert full and some  # 'some of its own' is a strict subset
+    assert 0.15 <= len(some) / len(subs) <= 0.45 and 0.15 <= len(full) / len(subs) <= 0.45
     for s in own:
         top = s
         while top.parent is not None:
