@@ -15,7 +15,12 @@ Each check names the commit it ran on. This commit changes only tests and docs r
   - a live load run: 4,654 tool spans, every one billed exactly once;
   - mutation testing: 2,964 mutants in 6 parallel sandboxes, 77.4% killed, no bugs. The meaningful survivors became tests in this commit (the proxy path's results, the backoff reset, SIGTERM stopping `once`, two sender edge cases), each checked against the mutant it targets.
   - blind code review: 7 rounds on the fixes; the last found nothing at confidence ≥80 that loses or double-bills.
-- **Pending:** a 3-hour chaos soak with file rotation (running on d01cdfc), and a Claude Security plugin scan.
+- **Pending:**
+  - **A 3-hour chaos soak with file rotation.** The first run on d01cdfc stopped at 1 h 40 m when the soak harness itself crashed; the bridge did not fail. Before that it covered 7 of 10 chaos events (5 SIGKILLs, a SIGKILL mid-send, a SIGTERM) and 2 rotations: 2,769 tool spans, each sent once and accepted (201), none sent twice. Not yet run on this code: the 10-minute outage, the collector restart and the reconcile against Revenium line items. A rerun is in progress.
+  - **A Claude Security plugin scan.**
+
+## History of the exactly-once guarantee
+The first published version (9e5eaf6, 11/4) had double-billing paths: restarts after a crash, clock steps, and late duplicates past the 24h idempotency window. They were found by the property test and review on 11/5–11/6 and closed in c42a708 and 41e314d. The 11/6 load work then fixed a reading stall and a slow stop under backlog (61c21bf, d01cdfc). Every fix has a test that fails without it. Run a commit before 41e314d only to see what changed.
 
 ## What ran
 - **Unit and regression suite:** 330 tests, plus one marking the documented rotation limit (one more runs with the Revenium SDK installed). The fake Revenium models key expiry, replay and the 24h window, so the double-billing tests can fail.
