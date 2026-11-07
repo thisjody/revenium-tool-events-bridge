@@ -114,14 +114,14 @@ def test_one_mis_valued_attribution_field_fails(tmp_path, monkeypatch, field, va
 def test_an_attribution_field_absent_from_the_ledger_must_be_absent_from_the_body(tmp_path, monkeypatch):
     sup, root = load(tmp_path, monkeypatch)
     e = {"tool": "soak5t_lookup", "end_ns": 1_762_000_000_123_000_000, "duration_ms": 5, "success": True,
-         "agent": "soak5t_planner", "job_id": None, "organization": None, "product": None}
+         "agent": "soak5t_planner", "job_id": None, "organization": None, "product": None, "own_agent": False}
     body = {"toolId": "soak5t_lookup", "timestamp": sup.iso(1_762_000_000_123), "durationMs": 5, "success": True,
             "agent": "soak5t_planner"}
     assert sup.body_mismatch_fields(body, e) == []
     assert sup.body_mismatch_fields(dict(body, agenticJobId="soak5t-job-001"), e) == ["agenticJobId"]
     assert sup.body_mismatch_fields({k: v for k, v in body.items() if k != "agent"}, e) == ["agent"]
     # a ledger from before attribution (no job/org/product keys) expects none in the body
-    old = {k: v for k, v in e.items() if k not in ("job_id", "organization", "product")}
+    old = {k: v for k, v in e.items() if k not in ("job_id", "organization", "product", "own_agent")}
     assert sup.body_mismatch_fields(body, old) == []
 
 
