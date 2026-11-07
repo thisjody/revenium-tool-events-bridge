@@ -140,7 +140,8 @@ def build_event(
         return None
     if not span.start_ns or not span.end_ns or span.end_ns < span.start_ns:
         raise ValueError("span start/end time missing or out of range")  # never send a 1970 event
-    failed = span.status_code == STATUS_ERROR or bool(span.attrs.get("error.type"))
+    # Any error.type is a failure, a free-text one too (kept as "" by the reader, its text dropped).
+    failed = span.status_code == STATUS_ERROR or "error.type" in span.attrs
     duration_ms = max(0, (span.end_ns - span.start_ns) // 1_000_000) if span.end_ns else 0
 
     event: Dict[str, Any] = {

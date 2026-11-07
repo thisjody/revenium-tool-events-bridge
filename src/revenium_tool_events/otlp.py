@@ -101,6 +101,10 @@ def _attrs(items: Any) -> Dict[str, str]:
                 cleaned = _clean(key, scalar)
                 if cleaned is not None:
                     out[key] = cleaned
+                elif key == "error.type" and scalar.strip():
+                    # Free text: the value is dropped, but an error was recorded. "" keeps that
+                    # fact, so the run is billed as a failure, without any of the text.
+                    out[key] = ""
     return out
 
 
@@ -196,7 +200,7 @@ def iter_spans(request: Mapping[str, Any]) -> Iterator[Span]:
                 attrs = _attrs(sp.get("attributes"))
                 status_code = _status_code(status)
                 # A recorded exception marks a failure only on a span that failed.
-                if "error.type" not in attrs and status_code == STATUS_ERROR:
+                if not attrs.get("error.type") and status_code == STATUS_ERROR:
                     exc_type = _exception_type(sp.get("events"))
                     if exc_type:
                         attrs["error.type"] = exc_type

@@ -146,7 +146,7 @@ def _expected(sp: dict, trace_agents: Set[str]) -> Optional[Expected]:
         return None  # e.g. ADK's "(merged tools)" wrapper: not a tool run
     start, end = int(sp["startTimeUnixNano"]), int(sp["endTimeUnixNano"])
     err = (a.get("error.type") or "").strip()
-    failed = (sp.get("status") or {}).get("code") == 2 or bool(_IDENT.fullmatch(err))
+    failed = (sp.get("status") or {}).get("code") == 2 or bool(err)  # README: any error.type is a failure
     return Expected(
         key=str(uuid.uuid5(NAMESPACE, f"{sp['traceId']}:{sp['spanId']}")),
         toolId=name, timestamp=_iso_ms(end), durationMs=(end - start) // 1_000_000,
