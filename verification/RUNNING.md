@@ -173,7 +173,7 @@ The first line is `# Revenium tool-events bridge soak <NAME> (<sha>): PASS|FAIL`
 - **extras** = 0;
 - **planned chaos that never ran** is empty.
 
-Otherwise the run FAILs. A dead-lettered span is not billed, so it fails the first check. Some lines are reported but **not** part of the verdict: the bridge-side body mismatches, the dead-letter count, the POST status histogram, the content canaries, the analytics table and the key hygiene. Read them, but the verdict doesn't check them for you. A key-hygiene hit makes the `key_scan` stage exit 1 in `logs/run.log`.
+Otherwise the run FAILs. A dead-lettered span is not billed, so it fails the first check. A bridge-side body mismatch (a wrong `toolId`, `timestamp`, `durationMs` or `success` in what the bridge sent) also FAILs the run. Some lines are reported but **not** part of the verdict: the dead-letter count, the POST status histogram, the content canaries, the analytics table and the key hygiene. Read them, but the verdict doesn't check them for you. A key-hygiene hit makes the `key_scan` stage exit 1 in `logs/run.log`.
 
 | line | meaning |
 |---|---|

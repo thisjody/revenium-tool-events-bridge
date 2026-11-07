@@ -178,3 +178,12 @@ def test_upstream_loss_needs_a_failed_export_and_no_collector_copy(tmp_path, mon
     assert not sup.is_upstream_lost(dict(lost, export_failed=False))
     assert not sup.is_upstream_lost(dict(lost, bridge="pending"))
     assert not sup.is_upstream_lost(dict(lost, sends=[{"status": 503}]))
+
+
+# The bridge's outbox body is the only per-event check of durationMs and success (line items don't return them).
+# A wrong success is exactly a quietly wrong invoice, so a body mismatch fails the verdict.
+def test_a_bridge_body_mismatch_fails_the_verdict(tmp_path, monkeypatch):
+    sup, root = load(tmp_path, monkeypatch)
+    ok = dict(once=3, expected=3, twice=0, mismatch=0, extras=0, dropped=[])
+    assert sup.verdict(**ok, body_mismatch=[]) == "PASS"
+    assert sup.verdict(**ok, body_mismatch=[{"tid": "t1", "fields": ["success"]}]) == "FAIL"

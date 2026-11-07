@@ -466,11 +466,14 @@ DEFERRED = []
 DROPPED = []  # planned chaos that never ran
 
 
-def verdict(once, expected, twice, mismatch, extras, dropped, upstream_lost=0):
+def verdict(once, expected, twice, mismatch, extras, dropped, upstream_lost=0, body_mismatch=()):
     """PASS only if every span that reached the collector billed exactly once, no stray or wrong rows, and every
     planned chaos event ran. upstream_lost = spans the app failed to export that the collector never wrote and the
-    bridge never saw (is_upstream_lost); they are reported in RESULT.md and excluded from what the bridge owes."""
-    return "PASS" if (once == expected - upstream_lost and not twice and not mismatch and not extras and not dropped) else "FAIL"
+    bridge never saw (is_upstream_lost); they are reported in RESULT.md and excluded from what the bridge owes.
+    body_mismatch = events whose outbox body disagrees with the ledger on toolId/timestamp/durationMs/success, the
+    only per-event check of durationMs and success; any one fails the run."""
+    return "PASS" if (once == expected - upstream_lost and not twice and not mismatch and not extras and not dropped
+                      and not body_mismatch) else "FAIL"
 
 
 def is_upstream_lost(why):
@@ -859,7 +862,7 @@ def reconcile(root, rk, log, pulls, down_intervals, final_counts, suffix):
         "bridge_sha": deployed_sha(),
         "upstream_lost": [m for m in missing if is_upstream_lost(m)],
         "verdict": verdict(len(once), len(expected), twice, mismatch, extras, DROPPED,
-                           upstream_lost=sum(1 for m in missing if is_upstream_lost(m))),
+                           upstream_lost=sum(1 for m in missing if is_upstream_lost(m)), body_mismatch=body_mismatch),
     }
     write_result(root, result, suffix)
     log.line(f"reconcile verdict {result['verdict']}: once={len(once)}/{len(expected)} missing={len(missing)} "
