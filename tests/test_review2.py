@@ -158,3 +158,24 @@ def test_a_free_text_error_type_marks_the_run_failed_without_sending_its_text(tm
     assert "Read timed out" not in sender.sends[0][1]
     state = b"".join(p.read_bytes() for p in tmp_path.glob("state.db*"))
     assert b"Read timed out" not in state
+
+
+# -- review of the fixes: a row attempted with no first attempt recorded, then a 4xx --------------------
+def test_a_0_1_0_row_already_posted_then_a_4xx_keeps_the_requeue_refusal(tmp_path):
+    """0.1.0 POSTed it (it may be stored) but recorded no first attempt; after the upgrade its next POST
+    gets a 4xx. Requeue past the window from when it was queued must still refuse it."""
+    t = 1000.0
+    now = [t + 3600]
+    tid = transaction_id(S.TRACE, B)
+    db = tmp_path / "old.db"
+    con = sqlite3.connect(db)
+    con.executescript(_SCHEMA_0_1_0)
+    con.execute("INSERT INTO outbox VALUES (?, ?, 'ready', 2, ?)", (tid, json.dumps(good_body()), t))
+    con.commit(); con.close()
+    sender = RecordingSender()
+    sender.send = lambda k, b: SendResult(REJECTED, 400, "bad_request")
+    bridge = Bridge(Store(str(db)), sender, Config(), clock=lambda: now[0])
+    bridge.flush()
+    (row,) = bridge.store.dead_letters()
+    assert row["reason"] == "rejected"
+    assert bridge.store.requeue(None, t + 30 * 3600) == (0, [tid])
