@@ -9,7 +9,7 @@ verification/
     prepare.sh          build one instance from a commit: render + git archive of src/ + DEPLOYED_SHA + namespace check
     render.py           write an instance's tools/ with its NAME (tool prefix NAME_) and collector PORT
     pytest.ini          the harness's own tests (not part of the repo's main pytest run)
-    tests/              test_harness.py, test_portable.py
+    tests/              test_harness.py, test_portable.py, test_attribution_*.py (soakfakes.py: offline OTel, collector and bridge fakes)
     tools/
       supervisor.py     the soak: collector, generator, bridge, chaos, reconcile, RESULT.md
       load_supervisor.py  the load test: stepped rates, SIGTERM under backlog, reconcile
@@ -19,10 +19,10 @@ verification/
       collector.tmpl.yaml  the repo recipe's processors, file exporter only, 1 MB rotation for the soak
 ```
 
-The harness's own tests need Python, pytest, `bash`, `git`, `tar` and `pgrep`, and they run inside a git checkout of this repo (one test builds an instance from `HEAD` with `prepare.sh`). They don't touch the network, any key or the OTel SDK:
+The harness's own tests need Python, pytest, `bash`, `git`, `tar` and `pgrep`, and they run inside a git checkout of this repo (one test builds an instance from `HEAD` with `prepare.sh`; another compares the generator's span mix with commit `354ec5e`'s and is skipped without that history). They don't touch the network, any key or the OTel SDK: the attribution tests drive the real generator with a fake tracer, pass its spans through the recipe's own keep-lists, run this repo's bridge on them in a subprocess, and reconcile with Revenium's line items faked from the bridge's bodies. One of them plants a defect: the bridge with commit 9a992ca reverted must FAIL the reconcile, and the real bridge must PASS:
 
 ```bash
-cd verification/harness && python3 -m pytest -q        # 47 tests, a few seconds
+cd verification/harness && python3 -m pytest -q        # 61 tests, under a minute
 ```
 
 ## 1. Prerequisites
@@ -173,7 +173,7 @@ The first line is `# Revenium tool-events bridge soak <NAME> (<sha>): PASS|FAIL`
 - **extras** = 0;
 - **planned chaos that never ran** is empty.
 
-Otherwise the run FAILs. A dead-lettered span is not billed, so it fails the first check. A bridge-side body mismatch (a wrong `toolId`, `timestamp`, `durationMs` or `success` in what the bridge sent) also FAILs the run. Some lines are reported but **not** part of the verdict: the dead-letter count, the POST status histogram, the content canaries, the analytics table and the key hygiene. Read them, but the verdict doesn't check them for you. A key-hygiene hit makes the `key_scan` stage exit 1 in `logs/run.log`.
+Otherwise the run FAILs. A dead-lettered span is not billed, so it fails the first check. A bridge-side body mismatch (a wrong `toolId`, `timestamp`, `durationMs`, `success`, `agent`, `agenticJobId`, `organizationName` or `productName` in what the bridge sent) also FAILs the run. Some lines are reported but **not** part of the verdict: the dead-letter count, the POST status histogram, the content canaries, the analytics table, Revenium's line-item `product` and the key hygiene. Read them, but the verdict doesn't check them for you. A key-hygiene hit makes the `key_scan` stage exit 1 in `logs/run.log`.
 
 | line | meaning |
 |---|---|
@@ -188,7 +188,8 @@ Otherwise the run FAILs. A dead-lettered span is not billed, so it fails the fir
 | Billed twice | transactionIds with more than one line item |
 | Value mismatches | one line item, but the wrong `toolId` or `timestamp` |
 | Extras | rows with this prefix, inside the window (first end − 2 min to last end + 60 min), that are not in the ledger |
-| Bridge-side body mismatches | the bridge's outbox body against the ledger: `toolId`, `timestamp`, `durationMs`, `success`. This is how `durationMs` and `success` are checked per event, because line items don't return them |
+| Bridge-side body mismatches | the bridge's outbox body against the ledger: `toolId`, `timestamp`, `durationMs`, `success`, and the attribution: `agent`, `agenticJobId`, `organizationName`, `productName`. A field the ledger leaves empty must be absent from the body. This is how those fields are checked per event, because line items return none of them but `product`. Each entry lists the fields; attribution fields also show `[sent, expected]` |
+| Revenium line-item product | information only, not part of the verdict. `result.json` `live_product` holds, per row billed once, the line item's `product` beside the `productName` the bridge sent; `RESULT.md` gives the counts |
 | Dead-letter rows | rows in the bridge's `dead_letter` table |
 | POST statuses / transactionIds posted / posted more than once | from `logs/sends.jsonl`, one line per POST attempt. Posting a transactionId more than once is expected after a kill: the resend uses the same Idempotency-Key |
 | Bridge final counts | the outbox by state, plus `pending`, `dead_letter` and `done`, read from the state file after the final SIGTERM |
@@ -200,7 +201,7 @@ Otherwise the run FAILs. A dead-lettered span is not billed, so it fails the fir
 | Key hygiene | the end-of-run scan. A full metering or read key anywhere under the root counts as a hit, including `tools/`, `venv/`, `bin/` and `bridge/`. A bare `rev_mk_` / `rev_rk_` prefix counts too, except in those four directories, where harness and third-party code mention the prefixes. `argv_hits_at_end` counts processes whose cmdline holds a key or a prefix. Expect `files_with_key_material: 0` and `argv_hits_at_end: 0` |
 
 The files under the root:
-- `ledger.jsonl`: the generator's emit and export records;
+- `ledger.jsonl`: the generator's emit and export records. Each emit carries the `agent`, `job_id`, `organization` and `product` the bridge should send for that span (empty = not sent), `own_agent`, and `agent_ends` (`normal`, `late`, `after_flush`, or empty for an orphan);
 - `logs/sends.jsonl`: POST outcomes;
 - `logs/events.jsonl` and `logs/run.log`: what the supervisor did and when;
 - `logs/{collector,bridge,generator}.log`;
@@ -229,12 +230,13 @@ The generator itself varies the traces:
 - orphan tools with no agent;
 - parent agent spans that end up to `late_max_s` after their tools;
 - tools exported before their agent span exists;
+- attribution (README, "What an event carries"): every top-level agent span carries `revenium.job.id`, `revenium.organization.name` and `revenium.product.name`, some names with a space, all under the instance prefix; a nested sub-agent carries none of them (40%), all of its own (30%) or some of its own (30%); about 30% of tool spans name their own agent in `gen_ai.agent.name`, as ADK does, late and flushed-early tools included. The expected values follow the bridge's rule: walk up to and including the nearest agent span, taking the first job, organization and product found; the agent is the tool's own name, else that agent span's; the resource is the fallback (the generator's resource carries none). These choices use their own random stream, so a seed gives the same traces, durations and outcomes as before they were added;
 - 0 ms and sub-millisecond durations;
 - an 8% failure rate.
 
 ## 6. What a run costs
 
-Every generated tool span becomes one tool event sent to Revenium with the metering key. Retries and post-crash resends carry the same Idempotency-Key and are not stored twice. Auto-registered tools are created with no pricing. Line-item pulls and analytics calls are reads.
+Every generated tool span becomes one tool event sent to Revenium with the metering key. Retries and post-crash resends carry the same Idempotency-Key and are not stored twice. Auto-registered tools are created with no pricing. Most events also carry an `agenticJobId` (`NAME-job-NNN`, `NAME.sub-job-NN`) for a job nobody created, and `organizationName` / `productName` values under the instance prefix. The README's live run saw a tool event naming an unseen job accepted with no job created; whether Revenium creates an organization or product for a name it hasn't seen has not been checked, so use a team where that wouldn't matter. Line-item pulls and analytics calls are reads.
 
 | profile | tool events sent (cap) | measured |
 |---|---|---|
