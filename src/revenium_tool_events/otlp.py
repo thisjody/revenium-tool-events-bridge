@@ -154,6 +154,25 @@ def _int(raw: Any) -> int:
     return value if 0 <= value <= _MAX_NS else 0
 
 
+# Protobuf->JSON converters write enums by name. OTLP/JSON proper writes the integer.
+_STATUS_NAMES = {"STATUS_CODE_UNSET": 0, "STATUS_CODE_OK": 1, "STATUS_CODE_ERROR": STATUS_ERROR}
+
+
+def _status_code(status: Any) -> int:
+    """Span status code from either form: the integer (or its decimal string) or the enum name.
+
+    Any other string reads as 0 (UNSET), the same as a missing status: the span
+    is not marked failed on a value the bridge can't read. A failure it does
+    record (``error.type``) still marks the event failed.
+    """
+    if not isinstance(status, Mapping):
+        return 0
+    code = status.get("code")
+    if isinstance(code, str) and code in _STATUS_NAMES:
+        return _STATUS_NAMES[code]
+    return _int(code)
+
+
 def iter_spans(request: Mapping[str, Any]) -> Iterator[Span]:
     """Yield every span in one ExportTraceServiceRequest (OTLP/JSON)."""
     for rs in request.get("resourceSpans") or []:
@@ -175,7 +194,7 @@ def iter_spans(request: Mapping[str, Any]) -> Iterator[Span]:
                     continue
                 status = sp.get("status") or {}
                 attrs = _attrs(sp.get("attributes"))
-                status_code = _int(status.get("code")) if isinstance(status, Mapping) else 0
+                status_code = _status_code(status)
                 # A recorded exception marks a failure only on a span that failed.
                 if "error.type" not in attrs and status_code == STATUS_ERROR:
                     exc_type = _exception_type(sp.get("events"))
