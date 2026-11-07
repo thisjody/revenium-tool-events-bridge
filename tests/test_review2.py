@@ -33,3 +33,46 @@ def test_a_tool_that_names_its_agent_waits_for_the_job_on_its_invoke_agent(tmp_p
         ("helper", "job-42", "Org J", "Prod J")    # the span's own agent name stays authoritative
     _, replay = run_lines([tool, agent], tmp_path / "replay")
     assert replay.sends == sender.sends            # a replay on fresh state builds the same body
+
+
+# -- 2. a 0.1.0 state file: a row 0.1.0 already POSTed keeps its retry window ----------------------------
+# The 0.1.0 schema (commit 9643dbc). 0.1.0 counted a failed POST by bumping `attempts` on a 'ready' row.
+_SCHEMA_0_1_0 = """
+CREATE TABLE spans (
+  trace_id TEXT NOT NULL, span_id TEXT NOT NULL, parent_span_id TEXT NOT NULL,
+  operation TEXT NOT NULL, agent TEXT, job_id TEXT, organization TEXT, product TEXT,
+  seen_at REAL NOT NULL, PRIMARY KEY (trace_id, span_id));
+CREATE TABLE pending (
+  trace_id TEXT NOT NULL, span_id TEXT NOT NULL, span_json TEXT NOT NULL,
+  first_seen REAL NOT NULL, PRIMARY KEY (trace_id, span_id));
+CREATE TABLE outbox (
+  transaction_id TEXT PRIMARY KEY, body TEXT NOT NULL,
+  state TEXT NOT NULL DEFAULT 'ready', attempts INTEGER NOT NULL DEFAULT 0, created REAL NOT NULL);
+CREATE INDEX outbox_ready ON outbox(state, created);
+CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+"""
+
+
+def test_a_0_1_0_row_already_posted_is_not_sent_again_past_the_window(tmp_path):
+    t = 1000.0
+    now = [t + 30 * 3600]
+    fake = FakeRevenium(key_ttl=DAY, clock=lambda: now[0])
+    try:
+        tid = transaction_id(S.TRACE, B)
+        body = json.dumps(good_body())
+        db = tmp_path / "old.db"
+        con = sqlite3.connect(db)
+        con.executescript(_SCHEMA_0_1_0)
+        con.execute("INSERT INTO outbox VALUES (?, ?, 'ready', 2, ?)", (tid, body, t))       # two failed POSTs
+        con.commit(); con.close()
+        # 0.1.0's first POST landed at t (its answer was lost); Revenium forgets the key 24 hours later.
+        fake.stored[tid], fake._stored_at[tid] = body, t
+        fake.billed.append(tid)
+        bridge = Bridge(Store(str(db)), http_sender(fake), Config(), clock=lambda: now[0])
+        bridge.tick(); bridge.flush()
+        assert fake.billed == [tid] and fake.requests == []
+        (row,) = bridge.store.dead_letters()
+        assert (row["transactionId"], row["reason"]) == (tid, "retry_window_expired")
+        assert bridge.store.requeue(None, now[0]) == (0, [tid])
+    finally:
+        fake.close()
