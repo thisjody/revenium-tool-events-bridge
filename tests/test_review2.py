@@ -76,3 +76,53 @@ def test_a_0_1_0_row_already_posted_is_not_sent_again_past_the_window(tmp_path):
         assert bridge.store.requeue(None, now[0]) == (0, [tid])
     finally:
         fake.close()
+
+
+# -- 3. a 4xx after an attempt that may have landed keeps requeue's refusal -------------------------------
+class LandsThenRejected:
+    """The first POST is stored but its answer is lost (a timeout); the next gets a 400 from an
+    intermediary and never reaches Revenium."""
+
+    def __init__(self, inner):
+        self.inner, self.n = inner, 0
+
+    def send(self, tid, body):
+        self.n += 1
+        if self.n == 1:
+            self.inner.send(tid, body)
+            return SendResult(RETRY, 0)
+        return SendResult(REJECTED, 400, "bad_request")
+
+
+def test_a_4xx_after_an_attempt_that_may_have_landed_keeps_the_requeue_refusal(tmp_path):
+    now = [1000.0]
+    fake = FakeRevenium(key_ttl=DAY, clock=lambda: now[0])
+    try:
+        src = tmp_path / "in.jsonl"
+        src.write_bytes(S.line(S.agent(A, ""), S.tool(B, A, "lookup")))
+        bridge = Bridge(Store(str(tmp_path / "s.db")), LandsThenRejected(http_sender(fake)), Config(),
+                        clock=lambda: now[0])
+        bridge.process_file(str(src)); bridge.flush()   # stored at 1000; the bridge saw a timeout
+        now[0] += 5
+        bridge.flush()                                    # a 400 from a proxy: dead-lettered 'rejected'
+        (row,) = bridge.store.dead_letters()
+        assert (row["reason"], row["status"]) == ("rejected", 400)
+        now[0] = 1000.0 + DAY + 60
+        assert bridge.store.requeue(None, now[0]) == (0, [row["transactionId"]])
+        assert bridge.store.requeue(None, now[0], force=True) == (1, [])
+        assert fake.billed == [row["transactionId"]]
+    finally:
+        fake.close()
+
+
+def test_a_0_1_0_rejected_row_with_an_earlier_failed_post_keeps_the_requeue_refusal(tmp_path):
+    t = 1000.0
+    rej = transaction_id(S.TRACE, C)
+    db = tmp_path / "old.db"
+    con = sqlite3.connect(db)
+    con.executescript(_SCHEMA_0_1_0)
+    con.execute("INSERT INTO outbox VALUES (?, ?, 'rejected', 3, ?)",   # two failed POSTs, then a 4xx
+                (rej, json.dumps(good_body(transactionId=rej)), t))
+    con.commit(); con.close()
+    store = Store(str(db))
+    assert store.requeue(None, t + 30 * 3600) == (0, [rej])
