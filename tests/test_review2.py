@@ -147,3 +147,14 @@ def test_a_regrown_file_whose_line_ends_match_the_old_one_is_read_from_the_start
         f.write(two + three)
     bridge.process_file(str(src)); bridge.flush()
     assert sorted(e["toolId"] for e in sender.events()) == ["tool_1", "tool_2", "tool_3"]
+
+
+# -- 5. a free-text error.type still marks the run failed, and its text is never sent ----------------
+def test_a_free_text_error_type_marks_the_run_failed_without_sending_its_text(tmp_path):
+    lines = [S.line(S.agent(A, ""), S.tool(B, A, "lookup", attrs={"error.type": "Read timed out"}))]  # status UNSET
+    _, sender = run_lines(lines, tmp_path)
+    (event,) = sender.events()
+    assert event["success"] is False and event["errorMessage"] == "error"
+    assert "Read timed out" not in sender.sends[0][1]
+    state = b"".join(p.read_bytes() for p in tmp_path.glob("state.db*"))
+    assert b"Read timed out" not in state
