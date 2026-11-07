@@ -400,7 +400,10 @@ class Bridge:
                 elif result.outcome == REJECTED:
                     # Resending the same body can't succeed. Set it aside for an operator.
                     log.error("tool event %s dead-lettered: HTTP %s %s", tid, result.status, result.code)
-                    self.store.dead_letter(tid, result.status, result.code, REJECTED_BY_REVENIUM, self.clock())
+                    # Not this event's first POST (``marked`` false): an earlier one may be stored, and
+                    # the row keeps its first attempt so requeue still refuses it past the window.
+                    self.store.dead_letter(tid, result.status, result.code, REJECTED_BY_REVENIUM, self.clock(),
+                                           first_post=marked)
                     streak = 0
                     rejected_streak += 1
                     if rejected_streak >= self.config.pause_after_rejections:

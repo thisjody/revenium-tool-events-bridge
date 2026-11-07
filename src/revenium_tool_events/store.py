@@ -138,14 +138,17 @@ class Store:
                 self.db.execute(f"ALTER TABLE dead_letter ADD COLUMN {name} {decl}")
         self.db.executescript(_INDEXES)
         # 0.1.0 parked refused events in the outbox as 'rejected' or 'dropped'.
-        # Give them to the dead-letter table so they stay visible and requeueable.
+        # Give them to the dead-letter table so they stay visible and requeueable. A 'rejected'
+        # row with more than one attempt failed a POST before its 4xx, and that POST may be
+        # stored: it gets `created` as its first attempt, so requeue's refusal applies to it.
         for old_state, reason in (("rejected", REJECTED_BY_REVENIUM), ("dropped", OUTBOX_FULL)):
             self.begin()
             try:
                 self.db.execute(
                     "INSERT OR IGNORE INTO dead_letter(transaction_id, body, status, code, reason, attempts, "
-                    "created, dead_at) SELECT transaction_id, body, 0, '', ?, attempts, created, "
-                    "created FROM outbox WHERE state=?",
+                    "created, dead_at, first_attempt) SELECT transaction_id, body, 0, '', ?, attempts, created, "
+                    "created, CASE WHEN state='rejected' AND attempts > 1 THEN created ELSE 0 END "
+                    "FROM outbox WHERE state=?",
                     (reason, old_state),
                 )
                 self.db.execute("UPDATE outbox SET state='dead' WHERE state=?", (old_state,))
@@ -318,16 +321,24 @@ class Store:
         self.db.execute("UPDATE outbox SET next_attempt=0, first_attempt=0 WHERE transaction_id=?",
                         (transaction_id,))
 
-    def dead_letter(self, transaction_id: str, status: int, code: str, reason: str, now: float) -> None:
-        """Move one event, just refused by Revenium, out of the send path into the dead-letter table."""
-        self._move_to_dead_letter("transaction_id=?", (transaction_id,), status, code, reason, now, attempted=1)
+    def dead_letter(self, transaction_id: str, status: int, code: str, reason: str, now: float,
+                    first_post: bool = False) -> None:
+        """Move one event, just refused by Revenium, out of the send path into the dead-letter table.
+
+        ``first_post``: the refused POST was the event's first since its window started, so
+        nothing earlier can be stored and the row keeps no first attempt. Otherwise an earlier
+        attempt (a timeout, a 5xx, a POST cut off by a crash) may have reached Revenium: the row
+        keeps its first attempt, and with it requeue's refusal past the window.
+        """
+        self._move_to_dead_letter("transaction_id=?", (transaction_id,), status, code, reason, now, attempted=1,
+                                  keep_first_attempt=not first_post)
 
     def set_aside(self, transaction_id: str, reason: str, now: float) -> None:
         """Dead-letter one ready event that was never sent (status 0, attempts unchanged)."""
         self._move_to_dead_letter("transaction_id=?", (transaction_id,), 0, "", reason, now)
 
     def _move_to_dead_letter(self, where: str, args: tuple, status, code, reason: str, now: float,
-                             attempted: int = 0) -> int:
+                             attempted: int = 0, keep_first_attempt: bool = True) -> int:
         """Dead-letter every ready event matching ``where``, in one transaction; returns how many.
 
         ``status`` and ``code`` are values, or None to keep each event's last
@@ -343,9 +354,9 @@ class Store:
                 "SELECT transaction_id, body, COALESCE(?, last_status), COALESCE(?, last_code), ?, "
                 # A POST cut off by a crash left next_attempt set but attempts at 0. It may have
                 # landed, so it counts as an attempt, or requeue would treat the event as never sent.
-                f"MAX(attempts + ?, next_attempt > 0), created, ?, first_attempt FROM outbox "
-                f"WHERE state='ready' AND ({where})",
-                (status, code, reason, attempted, now) + args,
+                f"MAX(attempts + ?, next_attempt > 0), created, ?, CASE WHEN ? THEN first_attempt ELSE 0 END "
+                f"FROM outbox WHERE state='ready' AND ({where})",
+                (status, code, reason, attempted, now, int(keep_first_attempt)) + args,
             )
             n = self.db.execute(
                 f"UPDATE outbox SET state='dead', attempts=attempts + ? WHERE state='ready' AND ({where})",
@@ -424,8 +435,8 @@ class Store:
 
         Returns (requeued, refused ids). Without ``force``, an event is refused
         when an earlier attempt may have reached Revenium unseen (a timeout, an
-        attempt cut off by a crash, 408, 409 in progress, 425, 429 or 5xx, or
-        reason retry_window_expired) and its first POST that could have
+        attempt cut off by a crash, 408, 409 in progress, 425, 429 or 5xx, even
+        when a 4xx came after it, or reason retry_window_expired) and its first POST that could have
         reached Revenium was more than ``window_seconds`` ago (for a row with no
         first attempt recorded, when it was first queued): Revenium may no longer deduplicate its key, so
         a resend could store it twice. ``force`` sends those anyway; it
@@ -447,8 +458,10 @@ class Store:
                     continue
                 body, status, reason, attempts, created, first_attempt = row
                 started = first_attempt if first_attempt > 0 else created
-                # A 4xx rejection was refused outright, and a never-attempted event was never sent.
-                maybe_landed = reason == RETRY_WINDOW_EXPIRED or (
+                # A recorded first attempt is one that may have reached Revenium: a POST that was
+                # stored, refused or answered 4xx first is never left with one (see dead_letter).
+                # Otherwise a 4xx rejection was refused outright, and a never-attempted event was never sent.
+                maybe_landed = reason == RETRY_WINDOW_EXPIRED or first_attempt > 0 or (
                     reason != REJECTED_BY_REVENIUM and attempts > 0 and (status in _MAYBE_LANDED or status >= 500 or 100 <= status < 200))
                 if maybe_landed and now - started > window_seconds and not force:
                     refused.append(tid)
