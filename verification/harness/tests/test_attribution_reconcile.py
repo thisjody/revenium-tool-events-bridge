@@ -1,0 +1,138 @@
+"""The reconcile checks attribution in the bridge's outbox bodies against the ledger (row m: a planted defect).
+
+Revenium's read API returns no agent, agenticJobId or organization for tool events, so the check is on the bodies the
+bridge built, against what the generator's ledger says the documented rule gives. The whole soak path runs offline:
+the real generator (fake tracer) -> the collector recipe's keep-lists -> a bridge src/ tree in a subprocess -> the
+real supervisor.reconcile(), with Revenium's line-item pull faked from the bodies the bridge sent.
+"""
+import json
+import os
+import shutil
+import sqlite3
+
+import pytest
+
+import soakfakes as F
+from test_harness import FakeLog, load
+
+SEED = 61107
+N_TRACES = 300
+FIX_LINE = "                if explicit and waited:\n"  # 9a992ca: a span that names its agent still waits
+
+
+def _soak(tmp_path, monkeypatch, src):
+    """One offline soak against the bridge tree at src; returns (supervisor, root)."""
+    sup, root = load(tmp_path, monkeypatch)
+    gen = F.load_generator(str(root / "tools" / "generator.py"), "gen_rec")
+    tracer = F.run_generator(gen, str(root / "ledger.jsonl"), SEED, N_TRACES, {"arng": gen.attribution_rng(SEED)})
+    (root / "otel").mkdir()
+    lines = root / "otel" / "genai-traces.jsonl"
+    lines.write_text("".join(F.collector_lines(tracer, str(root / "tools" / "collector.tmpl.yaml"), gen.RESOURCE)))
+    F.run_bridge(src, str(lines), str(root / "state" / "state.db"), str(tmp_path))
+    return sup, root
+
+
+def _fake_revenium(sup, root, monkeypatch, product=lambda body: body.get("productName")):
+    """Line items as Revenium returns them: toolId, transactionId, timestamp, product (no agent, job or org)."""
+    db = sqlite3.connect(str(root / "state" / "state.db"))
+    rows = []
+    for tid, body in db.execute("SELECT transaction_id, body FROM outbox WHERE state='sent'"):
+        b = json.loads(body)
+        rows.append({"id": tid, "transactionId": tid, "toolId": b["toolId"], "timestamp": b["timestamp"],
+                     "product": product(b)})
+    db.close()
+    monkeypatch.setattr(sup, "pull_line_items", lambda rk, sort=None: (rows, {"total_elements": len(rows),
+                                                                              "unique_rows": len(rows)}))
+    monkeypatch.setattr(sup, "http_get", lambda url, rk, bearer=False: (200, {}))
+    return rows
+
+
+def _reconcile(sup, root, monkeypatch, **kw):
+    _fake_revenium(sup, root, monkeypatch, **kw)
+    sup.DROPPED.clear()
+    assert sup.reconcile(str(root), "rev_rk_x", FakeLog(), [0], [], {}, "") == 0
+    return json.loads((root / "result.json").read_text())
+
+
+def _mutant_src(tmp_path):
+    """The repo's bridge with 9a992ca reverted: a tool span that names its own agent stops at the first missing
+    ancestor instead of waiting for it, so it loses the job, organization and product of a later invoke_agent."""
+    dst = tmp_path / "mutant_src"
+    shutil.copytree(os.path.join(F.REPO, "src"), dst)
+    p = dst / "revenium_tool_events" / "bridge.py"
+    s = p.read_text()
+    assert s.count(FIX_LINE) == 1, "the 9a992ca fix line moved; update the planted defect"
+    p.write_text(s.replace(FIX_LINE, "                if explicit:\n"))
+    return str(dst)
+
+
+def test_the_real_bridge_passes_with_attribution_checked(tmp_path, monkeypatch):
+    sup, root = _soak(tmp_path, monkeypatch, os.path.join(F.REPO, "src"))
+    r = _reconcile(sup, root, monkeypatch)
+    assert r["bridge_body_mismatches"] == [], r["bridge_body_mismatches"][:5]
+    assert r["verdict"] == "PASS"
+    emits = F.ledger_emits(str(root / "ledger.jsonl"))
+    assert r["billed_exactly_once"] == len(emits) > 300
+    # the run really exercised it: bodies carry jobs, orgs, products, own agents, and some carry none
+    db = sqlite3.connect(str(root / "state" / "state.db"))
+    bodies = [json.loads(b) for (b,) in db.execute("SELECT body FROM outbox")]
+    assert any("agenticJobId" in b for b in bodies) and any("agenticJobId" not in b for b in bodies)
+    assert any(" " in b.get("organizationName", "") for b in bodies)
+    assert any(b.get("agent", "").startswith("soak5t_adk") or b.get("agent", "").startswith("soak5t adk")
+               for b in bodies)
+
+
+def test_the_bridge_with_9a992ca_reverted_fails(tmp_path, monkeypatch):
+    sup, root = _soak(tmp_path, monkeypatch, _mutant_src(tmp_path))
+    r = _reconcile(sup, root, monkeypatch)
+    assert r["verdict"] == "FAIL"
+    bad = r["bridge_body_mismatches"]
+    assert bad
+    fields = {f for m in bad for f in m["fields"]}
+    assert {"agenticJobId", "organizationName", "productName"} <= fields, fields
+    assert "toolId" not in fields and "timestamp" not in fields  # it is attribution that differs, nothing else
+    # Revenium's line items alone would not have caught it: every event is billed exactly once
+    assert r["billed_exactly_once"] == r["ledger_tool_spans"]
+
+
+@pytest.mark.parametrize("field,value", [("agenticJobId", "soak5t-job-999"), ("organizationName", "soak5t Wrong Org"),
+                                         ("productName", "soak5t Wrong Product"), ("agent", "soak5t_wrong_agent")])
+def test_one_mis_valued_attribution_field_fails(tmp_path, monkeypatch, field, value):
+    sup, root = _soak(tmp_path, monkeypatch, os.path.join(F.REPO, "src"))
+    db = sqlite3.connect(str(root / "state" / "state.db"))
+    tid, body = db.execute("SELECT transaction_id, body FROM outbox ORDER BY transaction_id LIMIT 1").fetchone()
+    b = json.loads(body)
+    b[field] = value
+    db.execute("UPDATE outbox SET body=? WHERE transaction_id=?", (json.dumps(b), tid))
+    db.commit()
+    db.close()
+    r = _reconcile(sup, root, monkeypatch)
+    assert r["verdict"] == "FAIL"
+    assert [(m["tid"], m["fields"]) for m in r["bridge_body_mismatches"]] == [(tid, [field])]
+
+
+def test_an_attribution_field_absent_from_the_ledger_must_be_absent_from_the_body(tmp_path, monkeypatch):
+    sup, root = load(tmp_path, monkeypatch)
+    e = {"tool": "soak5t_lookup", "end_ns": 1_762_000_000_123_000_000, "duration_ms": 5, "success": True,
+         "agent": "soak5t_planner", "job_id": None, "organization": None, "product": None}
+    body = {"toolId": "soak5t_lookup", "timestamp": sup.iso(1_762_000_000_123), "durationMs": 5, "success": True,
+            "agent": "soak5t_planner"}
+    assert sup.body_mismatch_fields(body, e) == []
+    assert sup.body_mismatch_fields(dict(body, agenticJobId="soak5t-job-001"), e) == ["agenticJobId"]
+    assert sup.body_mismatch_fields({k: v for k, v in body.items() if k != "agent"}, e) == ["agent"]
+    # a ledger from before attribution (no job/org/product keys) expects none in the body
+    old = {k: v for k, v in e.items() if k not in ("job_id", "organization", "product")}
+    assert sup.body_mismatch_fields(body, old) == []
+    assert sup.body_mismatch_fields(dict(body, productName="x"), old) == ["productName"]
+
+
+def test_live_product_is_recorded_per_row_and_never_gates(tmp_path, monkeypatch):
+    sup, root = _soak(tmp_path, monkeypatch, os.path.join(F.REPO, "src"))
+    r = _reconcile(sup, root, monkeypatch, product=lambda body: None)  # Revenium returns no product at all
+    assert r["verdict"] == "PASS"
+    lp = r["live_product"]
+    assert len(lp["rows"]) == r["billed_exactly_once"]
+    assert all(set(x) == {"tid", "live", "sent"} for x in lp["rows"])
+    assert lp["equal_to_sent"] == sum(1 for x in lp["rows"] if x["sent"] is None)
+    md = (root / "RESULT.md").read_text()
+    assert "agent/agenticJobId/organizationName/productName" in md and "information only" in md
