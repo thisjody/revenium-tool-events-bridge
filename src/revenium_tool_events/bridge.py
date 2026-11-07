@@ -140,8 +140,12 @@ class Bridge:
         self._next_slot = 0.0
 
     # -- attribution ------------------------------------------------------
-    def _resolve(self, tool: Span, waited: bool = False):
-        """(agent, job, org, product) for a tool span, or _WAIT if an ancestor is missing.
+    def _resolve(self, tool: Span):
+        """(agent, job, org, product) for a tool span, or _WAIT if an ancestor is missing."""
+        return self._walk(tool, waited=False)
+
+    def _walk(self, tool: Span, waited: bool):
+        """_resolve's walk; ``waited`` once the span's wait is over.
 
         Walks up to and including the nearest ``invoke_agent`` span, taking the
         first job, organization and product found on the way. The agent is the
@@ -208,7 +212,7 @@ class Bridge:
                 if not final and now - first_seen < self.config.max_wait_seconds:
                     continue
                 log.info("tool span %s: an ancestor span never arrived; sending with what is known", tool.span_id)
-                resolved = self._resolve(tool, waited=True)
+                resolved = self._walk(tool, waited=True)
                 if resolved is _WAIT:
                     resolved = self._fallback(tool)
             agent, job, org, product = resolved
