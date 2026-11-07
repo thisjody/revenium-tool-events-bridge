@@ -126,3 +126,24 @@ def test_a_0_1_0_rejected_row_with_an_earlier_failed_post_keeps_the_requeue_refu
     con.commit(); con.close()
     store = Store(str(db))
     assert store.requeue(None, t + 30 * 3600) == (0, [rej])
+
+
+# -- 4. copytruncate: a regrown file whose line ends match the old one is still read from the start -----
+def _same_tail_line(n):
+    trace = str(n) * 32
+    return S.line(S.tool(B, A, f"tool_{n}", trace=trace), S.agent(A, "", trace=trace))
+
+
+def test_a_regrown_file_whose_line_ends_match_the_old_one_is_read_from_the_start(tmp_path):
+    one, two, three = (_same_tail_line(n) for n in (1, 2, 3))
+    assert len(one) == len(two) and one[-64:] == two[-64:] and one != two
+    src = tmp_path / "in.jsonl"
+    src.write_bytes(one)
+    sender = RecordingSender()
+    bridge = Bridge(Store(str(tmp_path / "s.db")), sender)
+    bridge.process_file(str(src)); bridge.flush()
+    with open(src, "r+b") as f:   # copytruncate, then the collector writes again before the next poll:
+        f.truncate(0)             # a line boundary lands on the old offset
+        f.write(two + three)
+    bridge.process_file(str(src)); bridge.flush()
+    assert sorted(e["toolId"] for e in sender.events()) == ["tool_1", "tool_2", "tool_3"]
