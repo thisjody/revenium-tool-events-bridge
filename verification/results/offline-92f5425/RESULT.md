@@ -17,3 +17,5 @@ Every job ran on specter-lid. The Discobox jobs ran in sandboxes with egress den
 The 1 xfail is the documented limit in which two rotations inside one POST lose the middle file (`tests/test_gaps_load.py`).
 
 Commits after 0597bbf touch only tests/, verification/ and README.md: `git diff --quiet 0597bbf 578a981 -- src/ pyproject.toml collector/` exits 0.
+
+11/8: `git diff --quiet 0597bbf 9498ac8 -- src/ pyproject.toml collector/` exits 0 (checked before the push; the pre-share gate checks it again against the record).
