@@ -163,23 +163,32 @@ def _int(raw: Any) -> int:
     return value if 0 <= value <= _MAX_NS else 0
 
 
-# Protobuf->JSON converters write enums by name. OTLP/JSON proper writes the integer.
-_STATUS_NAMES = {"STATUS_CODE_UNSET": 0, "STATUS_CODE_OK": 1, "STATUS_CODE_ERROR": STATUS_ERROR}
+# Protobuf->JSON converters write enums by name; any case, with or without the STATUS_CODE_ prefix.
+_STATUS_NAMES = {"UNSET": 0, "OK": 1, "ERROR": STATUS_ERROR}
 
 
-def _status_code(status: Any) -> int:
-    """Span status code from either form: the integer (or its decimal string) or the enum name.
+def _status_code(status: Any) -> Optional[int]:
+    """Span status code: the integer (or its decimal string) or the enum name; None if unrecognised.
 
-    Any other string reads as 0 (UNSET), the same as a missing status: the span
-    is not marked failed on a value the bridge can't read. A failure it does
-    record (``error.type``) still marks the event failed.
+    A missing status or code is UNSET. A value that is there but can't be read is
+    None, which the caller reads as ERROR: an unreadable status never bills as a success.
     """
-    if not isinstance(status, Mapping):
+    if not status:
         return 0
+    if not isinstance(status, Mapping):
+        return None
     code = status.get("code")
-    if isinstance(code, str) and code in _STATUS_NAMES:
-        return _STATUS_NAMES[code]
-    return _int(code)
+    if code is None or code == "":
+        return 0
+    if isinstance(code, str):
+        name = code.strip().upper()
+        name = name[len("STATUS_CODE_"):] if name.startswith("STATUS_CODE_") else name
+        if name in _STATUS_NAMES:
+            return _STATUS_NAMES[name]
+        code = int(name) if name.isdigit() else None
+    elif isinstance(code, bool) or not isinstance(code, (int, float)) or code != int(code):
+        code = None
+    return int(code) if code is not None and int(code) in (0, 1, STATUS_ERROR) else None
 
 
 def iter_spans(request: Mapping[str, Any]) -> Iterator[Span]:
@@ -205,9 +214,11 @@ def iter_spans(request: Mapping[str, Any]) -> Iterator[Span]:
                                 " and ".join(n for n, v in (("traceId", trace_id), ("spanId", span_id)) if not v),
                                 trace_id or "unreadable", span_id or "unreadable")
                     continue
-                status = sp.get("status") or {}
                 attrs = _attrs(sp.get("attributes"))
-                status_code = _status_code(status)
+                status_code = _status_code(sp.get("status"))
+                if status_code is None:
+                    log.warning("span %s: status code not recognised; read as ERROR", span_id)
+                    status_code = STATUS_ERROR
                 # A recorded exception marks a failure only on a span that failed.
                 if not attrs.get("error.type") and status_code == STATUS_ERROR:
                     exc_type = _exception_type(sp.get("events"))

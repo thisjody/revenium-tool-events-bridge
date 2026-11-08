@@ -44,7 +44,7 @@ Keep sending model spans to Revenium however you already do; the bridge and its 
 | `operation` | `"execute"` (the SDK's default) |
 | `durationMs` | span end minus start |
 | `timestamp` | span end, in milliseconds: when the call finished, as Revenium's Python, Node and Go SDKs stamp it |
-| `success` | always sent, `true` or `false`: span status is not ERROR and the span has no `error.type` |
+| `success` | always sent, `true` or `false`: span status is not ERROR and the span has no `error.type`. The status code is read as an integer or an enum name in any case, with or without `STATUS_CODE_` (`ERROR`, `error`, `STATUS_CODE_ERROR`); a status code that is there but can't be read counts as ERROR and is logged, so it never bills as a success |
 | `errorMessage` | on failure only: the exception **class**, `error.type` or, on a failed span, `exception.type` from its exception event; otherwise `"error"` |
 | `agent` | span's own `revenium.agent.name`/`gen_ai.agent.name`, else nearest `invoke_agent` ancestor's, else resource `revenium.agent.name` |
 | `agenticJobId`, `organizationName`, `productName` | `revenium.job.id`, `revenium.organization.name`, `revenium.product.name`: the first found on the span or its ancestors, up to and including the nearest `invoke_agent` span; otherwise the resource. `agenticJobId` is sent only when the whole value matches Revenium's pattern (the rule `revenium-python-sdk` applies); otherwise it's left out and the event still goes |

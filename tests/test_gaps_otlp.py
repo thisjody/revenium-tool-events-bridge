@@ -96,7 +96,8 @@ def test_the_exception_event_names_the_error_on_a_failed_span():
 @pytest.mark.parametrize("code,expect", [
     ("STATUS_CODE_ERROR", 2), ("STATUS_CODE_OK", 1), ("STATUS_CODE_UNSET", 0),
     (2, 2), ("2", 2), (1, 1), (0, 0),
-    ("ERROR_ISH", 0), ("status_code_error", 0), ("", 0), (None, 0),   # unrecognized: not a failure
+    ("status_code_error", 2), ("error", 2), ("ok", 1), ("", 0), (None, 0),
+    ("ERROR_ISH", 2), (3, 2),                                         # unrecognised: read as ERROR, never success
 ])
 def test_status_code_is_read_as_an_integer_or_an_enum_name(code, expect):
     sp = S.tool(B, "", "lookup", status=code)
