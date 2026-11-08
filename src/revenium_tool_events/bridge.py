@@ -142,8 +142,8 @@ class Bridge:
         first job, organization and product found on the way. The agent is the
         tool span's own agent name if it has one, else that ``invoke_agent``
         span's. A span that names its agent still waits for its ancestors, which
-        may carry the job, organization and product; once its wait is over
-        (``waited``), it keeps its name and what the walk found before the gap.
+        may carry the job, organization and product. Once its wait is over
+        (``waited``), any span keeps what the walk found before the gap.
         """
         a, r = tool.attrs, tool.resource
         explicit = a.get("revenium.agent.name") or a.get("gen_ai.agent.name")
@@ -156,7 +156,7 @@ class Bridge:
             seen.add(cur)
             row = self.store.get_span(tool.trace_id, cur)
             if row is None:
-                if explicit and waited:
+                if waited:
                     break
                 return _WAIT
             parent, op, p_agent, p_job, p_org, p_product = row
@@ -170,15 +170,6 @@ class Bridge:
             job or r.get("revenium.job.id"),
             org or r.get("revenium.organization.name"),
             product or r.get("revenium.product.name"),
-        )
-
-    def _fallback(self, tool: Span) -> Tuple:
-        a, r = tool.attrs, tool.resource
-        return (
-            a.get("revenium.agent.name") or a.get("gen_ai.agent.name") or r.get("revenium.agent.name"),
-            a.get("revenium.job.id") or r.get("revenium.job.id"),
-            a.get("revenium.organization.name") or r.get("revenium.organization.name"),
-            a.get("revenium.product.name") or r.get("revenium.product.name"),
         )
 
     def _release_pending(self, now: float, final: bool = False, trace_ids=None, expired_only: bool = False) -> None:
@@ -204,8 +195,6 @@ class Bridge:
                     continue
                 log.info("tool span %s: an ancestor span never arrived; sending with what is known", tool.span_id)
                 resolved = self._walk(tool, waited=True)
-                if resolved is _WAIT:
-                    resolved = self._fallback(tool)
             agent, job, org, product = resolved
             try:
                 event = build_event(tool, agent=agent, job_id=job, organization=org, product=product)
