@@ -185,10 +185,11 @@ def _status_code(status: Any) -> Optional[int]:
         name = name[len("STATUS_CODE_"):] if name.startswith("STATUS_CODE_") else name
         if name in _STATUS_NAMES:
             return _STATUS_NAMES[name]
-        code = int(name) if name.isdigit() else None
-    elif isinstance(code, bool) or not isinstance(code, (int, float)) or code != int(code):
-        code = None
-    return int(code) if code is not None and int(code) in (0, 1, STATUS_ERROR) else None
+        return _STATUS_NAMES.get({"0": "UNSET", "1": "OK", "2": "ERROR"}.get(name, ""))
+    if isinstance(code, bool) or not isinstance(code, (int, float)):
+        return None
+    # Compared, never converted: int() raises on NaN, infinity and huge values, which would drop the line.
+    return next((v for v in (0, 1, STATUS_ERROR) if code == v), None)
 
 
 def iter_spans(request: Mapping[str, Any]) -> Iterator[Span]:
