@@ -115,17 +115,21 @@ def test_a_span_with_an_unreadable_id_is_logged_without_its_value(caplog):
     ("OK", True), ("ok", True), ("STATUS_CODE_OK", True), ("UNSET", True), ("unset", True),
     (0, True), (1, True), (2, False), ("2", False),
     ("bogus", False), (7, False), ("3", False), ([], False),
+    # values int() can't take: read as ERROR, and the other spans on the line are still billed
+    ("\u00b2", False), ("9" * 5000, False), (float("nan"), False), (float("inf"), False), (2.5, False),
+    (2.0, False),
 ])
 def test_a_status_code_in_any_form_is_read_and_an_unknown_one_is_a_failure(tmp_path, code, success):
     tool = S.tool(B, A, "lookup")
     tool["status"] = {"code": code}
     src = tmp_path / "in.jsonl"
-    src.write_bytes(S.line(S.agent(A, ""), tool))
+    other = S.tool(C, A, "fetch")
+    src.write_bytes(S.line(S.agent(A, ""), tool, other))
     sender = RecordingSender()
     bridge = _bridge(tmp_path, sender)
     bridge.process_file(str(src)); bridge.flush()
-    (event,) = sender.events()
-    assert event["success"] is success
+    events = {e["toolId"]: e for e in sender.events()}
+    assert events["lookup"]["success"] is success and events["fetch"]["success"] is True
 
 
 def test_a_missing_status_is_unset():

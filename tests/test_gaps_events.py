@@ -139,9 +139,9 @@ def test_an_unattributed_tool_keeps_its_job_org_and_product(tmp_path, where):
 
 def test_gen_ai_agent_name_on_the_tool_span_is_kept_when_unattributed(tmp_path):
     line = S.line(S.tool(B, "f" * 16, "lookup", attrs={"gen_ai.agent.name": "helper"}))
-    # the explicit name releases it at once through _resolve; force the fallback path with drain on a fresh store
+    # its parent never arrives: the walk after the wait keeps the tool's own agent name
     span = next(iter_spans(json.loads(line)))
-    assert Bridge(Store(str(tmp_path / "s.db")), None)._fallback(span)[0] == "helper"
+    assert Bridge(Store(str(tmp_path / "s.db")), None)._walk(span, waited=True)[0] == "helper"
 
 
 def test_a_waiting_tool_does_not_hold_up_a_resolvable_one(tmp_path):
