@@ -84,7 +84,7 @@ class Config:
     # which would also slow every completion metered under that key.
     pause_after_rejections: int = 5
     # Sends per second, at most. Revenium meters 100 requests per second per
-    # key; lower this if an SDK meters completions under the same key. 0 = no limit.
+    # key. Fixed for the CLI; 0 (no limit) is for tests.
     max_rps: float = 100.0
     # Tools never sent: ones already metered another way (@meter_tool or
     # meterTool on the same function, hermes-revenium's tool events), so they
@@ -277,7 +277,7 @@ class Bridge:
             log.warning("span table full: forgot the %d oldest span skeletons", spans_forgotten)
 
     def drain(self) -> None:
-        """Release every pending tool span now (used at shutdown of a one-shot run)."""
+        """Release every pending tool span now. Not used by ``tail``; tests use it for a deterministic end."""
         self.store.begin()
         try:
             self._release_pending(self.clock(), final=True)

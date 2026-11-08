@@ -117,7 +117,8 @@ class Store:
         if found and found != _LAYOUT:
             raise StateFileError(
                 f"{path} was not written by this version of revenium-tool-events; it is not read or "
-                "changed. Move it aside and start with a new state file.")
+                "changed. Move it aside and start with a new state file. A new state file reads the input "
+                "from its start: move the input aside too, or lines older than 24 hours are billed again.")
 
     def close(self) -> None:
         self.db.close()
