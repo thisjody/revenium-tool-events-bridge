@@ -22,6 +22,7 @@ This is version 0.2.0. The runtime code under test is 0597bbf's. Every commit af
 | Two 1-hour chaos soaks, chaos schedules 150 s apart, run alongside the 3-hour soak (`hour`) | 578a981 | **soak6b: 970 / 970 billed exactly once. soak6c: 978 / 978.** 0 missing, 0 twice, 0 wrong values (attribution included), 0 extras, 0 dead-letter, no planned chaos skipped | [soak6b](verification/results/soak-soak6b/RESULT.md), [soak6c](verification/results/soak-soak6c/RESULT.md) |
 | Load to saturation against real Revenium, alongside the soaks | 578a981 | **4,654 / 4,654 billed exactly once**, in steps of 5, 10 and 20 events/s. Saturated at 20/s: one bridge sustained a median of 13.8/s (max 14.1). POST p50 66 ms, p99 127 ms, max 287 ms; 0 429s. A SIGTERM with a 291-event backlog exited in 0.06 s | [throughput](verification/results/load-load6/RESULT.load.md), [reconcile](verification/results/load-load6/RESULT.md) |
 | 7-minute rehearsal soak (`rehearse`) | ce66356 (runtime 0597bbf) | 472 / 472 of the spans that reached the collector billed exactly once; 9 upstream loss (below) | [rehearse6](verification/results/soak-rehearse6/RESULT.md) |
+| Clean-clone walkthrough of the README, macOS 26 (arm64, Python 3.11) | 82109ba | Every README command did what it says; suite 356 passed, 1 xfailed. The long property run was stopped by our time limit before it finished; the collector wasn't run | [macOS](verification/results/cleanclone-macos-82109ba/RESULT.md) |
 | The harness's own tests, including a planted attribution defect that must fail the reconcile | 5747145 | 63 passed. The planted defect fails on agenticJobId, organizationName and productName | [offline](verification/results/offline-92f5425/RESULT.md) |
 
 The xfail is the documented limit for two rotations inside one POST (below).
@@ -123,7 +124,7 @@ In the order it happened. Every fix has a test that fails without it.
 - **Two collector rotations inside one POST** skip the middle file. A strict xfail marks this; the recipe rotates every 100 MB.
 - **Multiple bridge instances sharing one input or one state file.**
 - **`verification/RUNNING.md` followed from a fresh clone.** That was last done on 0.1.x (a90348d). The harness has gained the attribution checks since, and its own tests pass.
-- **macOS.** No clean-clone walkthrough ran on macOS, and no recorded suite run.
+- **macOS, in part.** A clean-clone walkthrough of the README ran on macOS: install, CLI, `status`, `tail` against a dead address and SIGTERM, and the suite (356 passed, 1 xfailed). The long property run didn't finish inside our time limit, and the collector wasn't run there ([macOS](verification/results/cleanclone-macos-82109ba/RESULT.md)).
 - **Where it ran.** The live runs and the four-Python suite ran on a plain Linux host. The property test, the mutation runs and two suite runs ran in sandboxes with network egress denied.
 
 ## Where we'd look next
