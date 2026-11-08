@@ -78,7 +78,7 @@ Each event in the outbox is sent on its own schedule. Tool events don't depend o
 | 400, 413, 422, other 409s and other 4xx | moved to the **dead-letter table** with its HTTP status, error code and reason `rejected`, logged by event key | continues; five in a row pause the pass |
 | 5xx, 408, 425, `409 idempotency_key_in_progress`, a timeout or network error | retried later under the same `Idempotency-Key` and body, with its own backoff (1 s, 2 s, 4 s ... up to 5 minutes) | continues |
 | 429 | retried later, as above | pauses this pass; the bridge backs off |
-| a 3xx, 401, 403 or 404 (wrong address or key, for every event) | kept | pauses; the bridge backs off up to 5 minutes |
+| a 3xx, 401, 403 or 404 (wrong address or key, for every event) | kept | pauses; the bridge backs off up to 5 minutes, or longer if a `Retry-After` asks (capped at an hour) |
 
 Five transient failures in a row read as an outage, not a bad event, and pause the pass too, so the bridge doesn't hammer an endpoint that's down. A single failing event never slows the rest.
 
@@ -92,7 +92,7 @@ An event also goes to the dead-letter table when:
 - it is still failing transiently 23 hours after its first POST attempt (reason `retry_window_expired`). A connection that failed before reaching Revenium counts as an attempt, so a long outage expires events too (a [known limit](#known-limits)). The window starts there, not when the event was queued: an event that waited a day behind a refused key or a backlog still gets its full 23 hours of retries. Revenium deduplicates a resend under the same key for 24 hours from when it stores it, and nothing can be stored before that first POST, so retrying past that could store a second event if an earlier attempt landed unseen. The bridge stops an hour short because it measures the window on the host's clock: after a clock stepped back by up to an hour, or a slow last POST, a resend still lands inside Revenium's 24 hours. A larger step is a [known limit](#known-limits). The window is checked when a pass starts and again just before each POST, so a long pass can't carry an event past it. This holds for an attempt cut off by a crash too. A `3xx`, `401`, `403` or `404` stores nothing, so it doesn't start the window and doesn't count as an attempt;
 - it fails the local check before sending (reason `invalid`) or its `toolId` looks per-call (reason `dynamic_tool_id`). Neither was ever sent.
 
-Revenium's validation errors carry no `error.code`, so for a 400 the recorded code names the field it refused, `invalid.<field>` or `missing.<field>` (for example `invalid.agenticJobId`, `missing.timestamp`), never the server's message. Dead-letter rows keep no event body. Logs and `status` show only the event key, status, code, reason and attempt count. The table is capped at 100,000 rows, oldest forgotten first, with a log line.
+Revenium's validation errors carry no `error.code`, so for a 400 the recorded code names the field it refused, `invalid.<field>` or `missing.<field>` (for example `invalid.agenticJobId`, `missing.timestamp`), never the server's message. Dead-letter rows keep no event body. Logs and `status` show only the event key, status, code, reason, attempt count and times. The table is capped at 100,000 rows, oldest forgotten first, with a log line.
 
 ```bash
 revenium-tool-events status --state state.db
@@ -136,7 +136,7 @@ Each of these was found in review and left in place on purpose, to keep the brid
 - **A long stop loses rotated input.** The recipe keeps 3 rotated files (`max_backups: 3`). If the bridge is stopped, or refusing to start, for longer than it takes the collector to fill and rotate 4 files, the oldest are deleted before the bridge reads them, and those tool runs are never billed.
 - **Inputs the collector doesn't write.** The bridge reads the collector's own JSON output. Other producers can hit these:
   - an attribute value of `null` (`{"stringValue": null}`) is read as the text `None`, which can bill a tool named `None`, a success as a failure, or `None` as its agent, job, organization or product;
-  - one attribute with a non-string key, or exception-event attributes that aren't a list, drops every span in that export line, not just its own;
+  - one attribute whose key is a list or an object, or, on a failed span with no `error.type`, exception-event attributes that are a single number, drops every span in that export line, not just its own;
   - span and trace ids in unpadded or URL-safe base64 are skipped and logged (the collector writes hex).
 - **A state file that isn't SQLite.** If `--state` points at a file that isn't a SQLite database, the bridge exits with a Python traceback instead of the "refused" message. It sends nothing and leaves the file as it was.
 
@@ -171,7 +171,7 @@ Sending: the base URL (`REVENIUM_METERING_BASE_URL`) must be `https` (plain `htt
 
 ## Verified live
 
-Run on 2026-11-04 (on 9e5eaf6, an earlier commit; the recorded responses are in `tests/test_live_responses.py`) from a Linux host against `https://api.revenium.ai`, on a free-plan team, with a metering key (`rev_mk_`) for sending and a read-only key (`rev_rk_`) for reading back. The read-back used the platform API (`GET /profitstream/v2/api/sources/metrics/tool/events`, `/v2/api/tools`) and the analytics API (`/api/v2/analytics/top-tools-by-call-count`, `tool-success-rate`, `tool-latency`, `filter-options/*`).
+Run on 2026-11-04 (on 9e5eaf6, an earlier commit; the recorded responses are in `tests/test_live_responses.py`, and the rest of the run's record is kept outside this repo because it holds the test account's details) from a Linux host against `https://api.revenium.ai`, on a free-plan team, with a metering key (`rev_mk_`) for sending and a read-only key (`rev_rk_`) for reading back. The read-back used the platform API (`GET /profitstream/v2/api/sources/metrics/tool/events`, `/v2/api/tools`) and the analytics API (`/api/v2/analytics/top-tools-by-call-count`, `tool-success-rate`, `tool-latency`, `filter-options/*`).
 
 **Confirmed:**
 - **Acceptance.** All 11 events from the committed fixtures (7 ADK, 4 Strands) answered `201` with a signed `metered-event` (`id`, `signature`). The bridge marked all 11 sent, with no retries or dead letters.
@@ -188,7 +188,7 @@ Run on 2026-11-04 (on 9e5eaf6, an earlier commit; the recorded responses are in 
 
 ## Tests
 
-The tests run on real spans. `fixtures/adk` and `fixtures/strands` hold JSONL captured through the recipe collector from Google ADK 2.13.0 and Strands Agents 1.63.0, driven by stub models, so no API key is needed. `fixtures/generate/` regenerates them. Each fixture has `raw.jsonl` (what the app emitted, planted secrets included) and `recipe.jsonl` (after the recipe; captured with the previous recipe, which also copied `gen_ai.agent.name` to `revenium.agent.name`; the bridge reads either, so the events are the same). The runs include:
+The tests run on real spans. `fixtures/adk` and `fixtures/strands` hold JSONL captured through the recipe collector from Google ADK 2.13.0 and Strands Agents, driven by stub models, so no API key is needed. `fixtures/generate/` regenerates them. Each fixture has `raw.jsonl` (what the app emitted, planted secrets included) and `recipe.jsonl` (after the recipe; captured with the previous recipe, which also copied `gen_ai.agent.name` to `revenium.agent.name`; the bridge reads either, so the events are the same). The runs include:
 - parallel tool calls in one model turn;
 - sub-agent fan-out (ADK `ParallelAgent`, ADK `AgentTool`, a Strands agent called from a tool);
 - a failing tool.
@@ -231,9 +231,9 @@ The suite runs it on a short profile that takes a few seconds. The long run:
 HYPOTHESIS_PROFILE=long RTEB_PROP_EXAMPLES=20000 uv run --extra test pytest -q tests/test_billed_once_property.py --hypothesis-seed=121
 ```
 
-On aca39eb, an earlier and larger version of the bridge, 2,000 runs of 60 steps each found nothing (see [VERIFICATION.md](VERIFICATION.md)); the long run has not yet been repeated on this version. Longer campaigns on earlier commits found the bugs in `tests/test_property_regressions.py`.
+On 92f5425, which has this version's runtime, 2,000 runs of up to 60 steps each found nothing (see [VERIFICATION.md](VERIFICATION.md)). Longer campaigns on earlier commits found the bugs in `tests/test_property_regressions.py`.
 
-The suite was also put through mutation testing with mutmut. On aca39eb, an earlier and larger version of the bridge, it killed 78.0% of 2,985 mutants; it has not yet been repeated on this version. Every survivor on the lines changed by the latest fix was triaged, and the real gaps got tests. See [VERIFICATION.md](VERIFICATION.md). Tests written from earlier mutation runs are in `tests/test_gaps_*.py`.
+The suite was also put through mutation testing with mutmut. On 92f5425, which has this version's runtime, it killed 77.6% of 2,474 mutants. Every survivor on a line changed since 0.1.x was triaged, and the gaps that could change a bill got tests that kill them. See [VERIFICATION.md](VERIFICATION.md). Tests written from earlier mutation runs are in `tests/test_gaps_*.py`.
 
 ## License
 

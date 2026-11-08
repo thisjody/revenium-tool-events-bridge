@@ -1,0 +1,3 @@
+# What the scan read
+
+The scan ran headless in Discobox job `rteb-sec-f7da8b6-2` on specter-lid, 2026-11-08 07:30 UTC. The job's tree was a tarball (sha256 prefix `c35137ce90e90cc8`) built from `git archive f7da8b6` of this repository, unpacked as `bridge/`, next to the claude-security plugin 0.12.0 under `_plugins/`. The job committed that tarball as the only commit of a wrapper repository, which is the revision `85cc374850d3` the results name. The scan's "dirty" mark comes from `__pycache__` files the plugin's own helper scripts wrote under `_plugins/` while it ran. The job's instructions forbade changes under `bridge/`, and the one commit it exported touches only `scan_run/`.
