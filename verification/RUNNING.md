@@ -59,7 +59,7 @@ tar -xzf "otelcol-contrib_${V}_linux_amd64.tar.gz" otelcol-contrib
 - a **read key** (`rev_rk_...`), which the reconciliation uses for GETs only: line items at `GET /profitstream/v2/api/sources/metrics/tool/events?teamId=...` (header `x-api-key`) and analytics at `GET /api/v2/analytics/{top-tools-by-call-count,tool-success-rate,tool-latency}` (`Authorization: Bearer`);
 - the **team id** those keys belong to. It goes in `REVENIUM_TEAM_ID` or `--team-id`. The supervisor exits with code 2 before reading any key if the id is missing, and it accepts only letters, digits, `-` and `_`.
 
-Use a team with no other traffic. The reconciliation pages through every tool-event line item in the team and keeps the ones with this instance's prefix. It asks for 500 a page, but Revenium answered with 100 a page in every recorded run, and it stops after 401 pages, so it can read about 40,000 rows. The recorded team already held about 30,000. Other traffic slows that down, and a busy team will hit the limit. Use a fresh team, or watch the `total_elements` in the result's pull lines.
+Use a team with no other traffic. The reconciliation pages through every tool-event line item in the team and keeps the ones with this instance's prefix. It asks for 500 a page, but Revenium answered with 100 a page in every recorded run, and it stops after 2,001 pages, so it can read about 200,000 rows. The recorded team held about 36,000 before the 11/8 runs. Other traffic slows that down, and a busy team will hit the limit. Use a fresh team, or watch the `total_elements` in the result's pull lines.
 
 ## 2. Configuration
 

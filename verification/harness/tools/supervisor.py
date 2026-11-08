@@ -659,7 +659,7 @@ def pull_line_items(rk, sort=None):
             rid = r.get("id") or json.dumps(r, sort_keys=True)
             rows[rid] = r
         page += 1
-        if not lst or page >= (pg.get("totalPages") or 1) or page > 400:
+        if not lst or page >= (pg.get("totalPages") or 1) or page > 2000:
             break
         time.sleep(0.2)
     meta["unique_rows"] = len(rows)
