@@ -6,7 +6,8 @@ Every job ran on specter-lid. The Discobox jobs ran in sandboxes with egress den
 |---|---|---|---|
 | Suite (sandbox, 3.13) | 92f5425 | rteb-matrix-92f5425 | PASS |
 | Suite, all tests together (sandbox, 3.13) | ba4febc | rteb-matrix-ba4febc | PASS: 356 passed, 1 xfailed |
-| Suite (host, 3.10 / 3.11 / 3.12 / 3.13) | 92f5425 | rteb-hostmatrix-92f5425 | PASS on all four |
+| Suite (host, 3.10 / 3.11 / 3.12 / 3.13) | 92f5425 | rteb-hostmatrix-92f5425 | PASS on all four (335 passed, 1 xfailed each) |
+| Suite (host, 3.10 / 3.11 / 3.12 / 3.13), all tests | f7da8b6 | rteb-hostmatrix-f7da8b6 | PASS: 356 passed, 1 xfailed on each |
 | Stateful property test, 4 shards × 500 examples × 60 steps | 92f5425 | rteb-prop-92f5425 | PASS: 4/4 shards, no falsifying example |
 | Mutation, src/revenium_tool_events/, 3 shards × 2 | 92f5425 | rteb-mut-92f5425 | 2,474 mutants: 1,921 killed (77.6%), 546 survived, 6 timeout, 1 no tests. Triage in [../mutation-92f5425/TRIAGE.md](../mutation-92f5425/TRIAGE.md) |
 | Kill check, 33 targeted survivors | 6e270c9 (tests only) | rteb-mutk-92a | PASS: 33/33 killed |

@@ -1,0 +1,113 @@
+{
+  "generated_at": "2026-11-08T07:36:47+00:00",
+  "duration_s": 368,
+  "scan_id": "c444f1dc-5d92-415e-a3ca-5fd602be3052",
+  "mode": "scan",
+  "scan_prefix": "bridge/",
+  "scope": [
+    "src/",
+    "pyproject.toml",
+    "collector/",
+    "fixtures/generate/make_collector_config.py",
+    "verification/harness/"
+  ],
+  "revision": {
+    "versioned": true,
+    "commit": "85cc374850d37882bfd19710e8dab4693ba72df7",
+    "branch": "master",
+    "dirty": true
+  },
+  "revision_source": "self-reported",
+  "model": null,
+  "effort": "medium",
+  "run_shape": {
+    "requested_effort": "medium",
+    "collapsed": null,
+    "source": "coverage.json",
+    "diff_files": null,
+    "diff_lines": null,
+    "pre_existing": 0,
+    "scope_files": 24,
+    "empty_diff": false,
+    "empty_scope": false,
+    "researchers_dispatched": 4,
+    "verification_runs": 1,
+    "skipped_components": [
+      {
+        "name": "tests",
+        "paths": [
+          "tests"
+        ],
+        "reason": "Test suite outside the scoped directories; not product code"
+      },
+      {
+        "name": "fixtures-data",
+        "paths": [
+          "fixtures/strands",
+          "fixtures/adk",
+          "fixtures/generate/adk_fixture.py",
+          "fixtures/generate/_otel.py",
+          "fixtures/generate/strands_fixture.py",
+          "fixtures/generate/generate.sh"
+        ],
+        "reason": "Recorded fixture data and generators outside the scoped files"
+      },
+      {
+        "name": "schema",
+        "paths": [
+          "schema"
+        ],
+        "reason": "Static OpenAPI schema, outside scope"
+      },
+      {
+        "name": "verification-results",
+        "paths": [
+          "verification/results"
+        ],
+        "reason": "Generated reports and logs from prior runs, not code"
+      }
+    ],
+    "pruned_buckets": [
+      {
+        "group": "bridge-core",
+        "lens": "memory-and-unsafe"
+      }
+    ],
+    "completeness_check_outcome": "not-applicable",
+    "unaccounted_top_level_dirs": [],
+    "inventory_fallback": null,
+    "top_level_dir_count": null,
+    "target_files": 24,
+    "component_cap": 24,
+    "research_coverage": {
+      "files": 24,
+      "read": 18,
+      "not_reached": 6,
+      "unaccounted": 0,
+      "outside_components": 0,
+      "capped": false
+    }
+  },
+  "findings": {
+    "total": 0,
+    "critical": 0,
+    "high": 0,
+    "medium": 0,
+    "low": 0
+  },
+  "verification": {
+    "status": "verified",
+    "candidates": 1,
+    "candidates_deduped": 1,
+    "panel_votes": 3,
+    "panel_reviewed_findings": 0,
+    "panel_quorum_findings": 0,
+    "unreviewed_candidate_sites": 0,
+    "incomplete_panel_candidates": 0,
+    "attested_findings": 0,
+    "reason": null,
+    "reason_kind": null,
+    "researchers_dispatched": 4,
+    "researchers_returned": 4
+  }
+}

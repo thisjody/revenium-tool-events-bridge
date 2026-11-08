@@ -1,0 +1,30 @@
+{
+  "scan_id": "c444f1dc-5d92-415e-a3ca-5fd602be3052",
+  "started_at": "2026-11-08T07:30:39+00:00",
+  "scan_root": "/home/jodyNew/scratch/rteb-sec-f7da8b6-2/src/bridge",
+  "scan_prefix": "bridge/",
+  "remote": null,
+  "run_dir": "/home/jodyNew/scratch/rteb-sec-f7da8b6-2/src/CLAUDE-SECURITY-20261108-073029/.claude-security-run",
+  "flow": "scan",
+  "agent": "claude-security:claude-security",
+  "mode": "scan",
+  "scope": [
+    "src/",
+    "pyproject.toml",
+    "collector/",
+    "fixtures/generate/make_collector_config.py",
+    "verification/harness/"
+  ],
+  "effort": "medium",
+  "asked_for_max": false,
+  "model": null,
+  "revision": {
+    "versioned": true,
+    "commit": "85cc374850d37882bfd19710e8dab4693ba72df7",
+    "branch": "master",
+    "dirty": true
+  },
+  "revision_source": "self-reported",
+  "top_level_dirs": null,
+  "unfollowed_symlinks": null
+}

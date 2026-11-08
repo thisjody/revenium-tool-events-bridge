@@ -1,0 +1,43 @@
+{
+  "provenance": "workflows/scan.js",
+  "candidates": 1,
+  "candidates_deduped": 1,
+  "panel_votes": 3,
+  "researchers_dispatched": 4,
+  "researchers_returned": 4,
+  "unreviewed_candidate_sites": 0,
+  "rounds": {
+    "F1": {
+      "panel": {
+        "true": 1,
+        "false": 2,
+        "voters": 3
+      },
+      "candidate": "C1",
+      "votes": [
+        {
+          "lens": "REACHABILITY",
+          "verdict": "FALSE_POSITIVE",
+          "reasoning": "I confirmed the flow: otel-collector.yaml:33-37 accepts spans with no authenticator, and bridge.py:228-241 builds and queues an event at bridge.py:207. That event is sent with the operator's key (cli.py:65, sender.py:157). But the only way in is the receiver bound to 127.0.0.1 (otel-collector.yaml:35 for HTTP, :37 for gRPC), so only a process on the same host can post spans. The apps the bridge is...[+868 chars]"
+        },
+        {
+          "lens": "IMPACT",
+          "verdict": "TRUE_POSITIVE",
+          "reasoning": "The attacker is any local process, under any uid, that can reach the loopback ports set at collector/otel-collector.yaml:35-37, which have no authenticator. The pipeline at :77-80 writes whatever it receives to the file the bridge reads. The bridge then turns the input into a tool event with nothing checking who sent it: bridge.py:228 parses the line, :235-241 collects the spans and holds the exec...[+960 chars]",
+          "severity": "LOW"
+        },
+        {
+          "lens": "DEFENSES",
+          "verdict": "FALSE_POSITIVE",
+          "reasoning": "collector/otel-collector.yaml:35,37 bind both OTLP receivers to 127.0.0.1, so no network attacker can send spans. The only sender left is a process already running on the agent host, and that is the intended producer class. README.md:121 sets that trust boundary on purpose (\"It trusts its input. Any local process that can post to the collector's loopback receiver can create tool events\"). The find...[+589 chars]"
+        }
+      ]
+    }
+  },
+  "chain": {
+    "shard": 1,
+    "next_id": 2,
+    "pending": [],
+    "retry": []
+  }
+}

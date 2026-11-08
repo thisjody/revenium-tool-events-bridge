@@ -1,0 +1,187 @@
+{
+  "$schema": "https://docs.oasis-open.org/sarif/sarif/v2.1.0/errata01/os/schemas/sarif-schema-2.1.0.json",
+  "version": "2.1.0",
+  "runs": [
+    {
+      "tool": {
+        "driver": {
+          "name": "Claude Security Plugin for Claude Code",
+          "organization": "Anthropic",
+          "informationUri": "https://claude.com/product/claude-security",
+          "version": "0.12.0",
+          "rules": []
+        }
+      },
+      "automationDetails": {
+        "id": "claude-security-plugin/scan/bridge/collector%2Cbridge/fixtures/generate/make_collector_config.py%2Cbridge/pyproject.toml%2Cbridge/src%2Cbridge/verification/harness/c444f1dc-5d92-415e-a3ca-5fd602be3052",
+        "guid": "c444f1dc-5d92-415e-a3ca-5fd602be3052"
+      },
+      "invocations": [
+        {
+          "executionSuccessful": true,
+          "toolExecutionNotifications": [
+            {
+              "descriptor": {
+                "id": "coverage/skipped-component"
+              },
+              "level": "note",
+              "message": {
+                "text": "Skipped component tests: Test suite outside the scoped directories; not product code"
+              }
+            },
+            {
+              "descriptor": {
+                "id": "coverage/skipped-component"
+              },
+              "level": "note",
+              "message": {
+                "text": "Skipped component fixtures-data: Recorded fixture data and generators outside the scoped files"
+              }
+            },
+            {
+              "descriptor": {
+                "id": "coverage/skipped-component"
+              },
+              "level": "note",
+              "message": {
+                "text": "Skipped component schema: Static OpenAPI schema, outside scope"
+              }
+            },
+            {
+              "descriptor": {
+                "id": "coverage/skipped-component"
+              },
+              "level": "note",
+              "message": {
+                "text": "Skipped component verification-results: Generated reports and logs from prior runs, not code"
+              }
+            },
+            {
+              "descriptor": {
+                "id": "coverage/files-not-reached"
+              },
+              "level": "note",
+              "message": {
+                "text": "Research coverage: of 24 files in the components researched, 18 read to a conclusion, 6 declared not reached, 0 in no researcher's account; 0 more outside every component"
+              }
+            }
+          ]
+        }
+      ],
+      "originalUriBaseIds": {
+        "%SRCROOT%": {
+          "description": {
+            "text": "The top level of the scanned repository, or the scanned directory when the scan did not run inside a git checkout."
+          }
+        }
+      },
+      "results": [],
+      "properties": {
+        "claudeSecurityPlugin": {
+          "generated_at": "2026-11-08T07:36:47+00:00",
+          "scan_id": "c444f1dc-5d92-415e-a3ca-5fd602be3052",
+          "mode": "scan",
+          "scan_prefix": "bridge/",
+          "scope": [
+            "src/",
+            "pyproject.toml",
+            "collector/",
+            "fixtures/generate/make_collector_config.py",
+            "verification/harness/"
+          ],
+          "revision": {
+            "versioned": true,
+            "commit": "85cc374850d37882bfd19710e8dab4693ba72df7",
+            "branch": "master",
+            "dirty": true
+          },
+          "revision_source": "self-reported",
+          "effort": "medium",
+          "run_shape": {
+            "requested_effort": "medium",
+            "collapsed": null,
+            "source": "coverage.json",
+            "diff_files": null,
+            "diff_lines": null,
+            "pre_existing": 0,
+            "scope_files": 24,
+            "empty_diff": false,
+            "empty_scope": false,
+            "researchers_dispatched": 4,
+            "skipped_components": [
+              {
+                "name": "tests",
+                "paths": [
+                  "tests"
+                ],
+                "reason": "Test suite outside the scoped directories; not product code"
+              },
+              {
+                "name": "fixtures-data",
+                "paths": [
+                  "fixtures/strands",
+                  "fixtures/adk",
+                  "fixtures/generate/adk_fixture.py",
+                  "fixtures/generate/_otel.py",
+                  "fixtures/generate/strands_fixture.py",
+                  "fixtures/generate/generate.sh"
+                ],
+                "reason": "Recorded fixture data and generators outside the scoped files"
+              },
+              {
+                "name": "schema",
+                "paths": [
+                  "schema"
+                ],
+                "reason": "Static OpenAPI schema, outside scope"
+              },
+              {
+                "name": "verification-results",
+                "paths": [
+                  "verification/results"
+                ],
+                "reason": "Generated reports and logs from prior runs, not code"
+              }
+            ],
+            "completeness_check_outcome": "not-applicable",
+            "unaccounted_top_level_dirs": [],
+            "inventory_fallback": null,
+            "top_level_dir_count": null,
+            "target_files": 24,
+            "component_cap": 24,
+            "research_coverage": {
+              "files": 24,
+              "read": 18,
+              "not_reached": 6,
+              "unaccounted": 0,
+              "outside_components": 0,
+              "capped": false
+            }
+          },
+          "findings": {
+            "total": 0,
+            "critical": 0,
+            "high": 0,
+            "medium": 0,
+            "low": 0
+          },
+          "verification": {
+            "status": "verified",
+            "candidates": 1,
+            "candidates_deduped": 1,
+            "panel_votes": 3,
+            "panel_reviewed_findings": 0,
+            "panel_quorum_findings": 0,
+            "unreviewed_candidate_sites": 0,
+            "incomplete_panel_candidates": 0,
+            "attested_findings": 0,
+            "reason": null,
+            "researchers_dispatched": 4,
+            "researchers_returned": 4
+          },
+          "target_kind": "local-path"
+        }
+      }
+    }
+  ]
+}

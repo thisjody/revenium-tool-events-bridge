@@ -1,0 +1,451 @@
+{
+  "summary": "Claude Security scan pipeline: inventory, threat-model, research and sweep over a codebase, or a review of one change; then a three-lens adversarial panel and a code-computed tally",
+  "agentCount": 9,
+  "logs": [
+    "inventory: not scanned, by the componentizer's account (4): tests -- Test suite outside the scoped directories; not product code; fixtures-data -- Recorded fixture data and generators outside the scoped files; schema -- Static OpenAPI schema, outside scope; verification-results -- Generated reports and logs from prior runs, not code",
+    "inventory: 1 component(s): bridge-core",
+    "Plan: threat-model 1 component(s) over 24 files (asked for about 1 of ~25 files; cap 24), then 3 researcher(s) across the category matrix, 1 sweep(s), and a 3-voter panel per surviving candidate. Findings appear when the panel is done.",
+    "Threat model + research: modeling each component, then dispatching its researchers as soon as its model lands.",
+    "bridge-core: skipping memory-and-unsafe (managed language: Python)",
+    "research: coverage accounts from 3 researcher(s); 2 path(s) declared not reached",
+    "Sweep: 1 gap-fill pass(es) over what the component review did not cover.",
+    "candidates: 1 raw -> 1 deduplicated",
+    "Panel: adversarially verifying 1 candidate(s) with 3 independent verifier vote(s) (3 per candidate).",
+    "verified: 0 kept of 1 reviewed (0 unreviewed)"
+  ],
+  "result": {
+    "findings": [],
+    "votes": {
+      "provenance": "workflows/scan.js",
+      "candidates": 1,
+      "candidates_deduped": 1,
+      "panel_votes": 3,
+      "researchers_dispatched": 4,
+      "researchers_returned": 4,
+      "unreviewed_candidate_sites": 0,
+      "rounds": {
+        "F1": {
+          "panel": {
+            "true": 1,
+            "false": 2,
+            "voters": 3
+          },
+          "candidate": "C1",
+          "votes": [
+            {
+              "lens": "REACHABILITY",
+              "verdict": "FALSE_POSITIVE",
+              "reasoning": "I confirmed the flow: otel-collector.yaml:33-37 accepts spans with no authenticator, and bridge.py:228-241 builds and queues an event at bridge.py:207. That event is sent with the operator's key (cli.py:65, sender.py:157). But the only way in is the receiver bound to 127.0.0.1 (otel-collector.yaml:35 for HTTP, :37 for gRPC), so only a process on the same host can post spans. The apps the bridge is...[+868 chars]"
+            },
+            {
+              "lens": "IMPACT",
+              "verdict": "TRUE_POSITIVE",
+              "reasoning": "The attacker is any local process, under any uid, that can reach the loopback ports set at collector/otel-collector.yaml:35-37, which have no authenticator. The pipeline at :77-80 writes whatever it receives to the file the bridge reads. The bridge then turns the input into a tool event with nothing checking who sent it: bridge.py:228 parses the line, :235-241 collects the spans and holds the exec...[+960 chars]",
+              "severity": "LOW"
+            },
+            {
+              "lens": "DEFENSES",
+              "verdict": "FALSE_POSITIVE",
+              "reasoning": "collector/otel-collector.yaml:35,37 bind both OTLP receivers to 127.0.0.1, so no network attacker can send spans. The only sender left is a process already running on the agent host, and that is the intended producer class. README.md:121 sets that trust boundary on purpose (\"It trusts its input. Any local process that can post to the collector's loopback receiver can create tool events\"). The find...[+589 chars]"
+            }
+          ]
+        }
+      },
+      "chain": {
+        "shard": 1,
+        "next_id": 2,
+        "pending": [],
+        "retry": []
+      }
+    },
+    "coverage": {
+      "droppedComponents": [],
+      "skippedComponents": [
+        {
+          "name": "tests",
+          "paths": [
+            "tests"
+          ],
+          "reason": "Test suite outside the scoped directories; not product code"
+        },
+        {
+          "name": "fixtures-data",
+          "paths": [
+            "fixtures/strands",
+            "fixtures/adk",
+            "fixtures/generate/adk_fixture.py",
+            "fixtures/generate/_otel.py",
+            "fixtures/generate/strands_fixture.py",
+            "fixtures/generate/generate.sh"
+          ],
+          "reason": "Recorded fixture data and generators outside the scoped files"
+        },
+        {
+          "name": "schema",
+          "paths": [
+            "schema"
+          ],
+          "reason": "Static OpenAPI schema, outside scope"
+        },
+        {
+          "name": "verification-results",
+          "paths": [
+            "verification/results"
+          ],
+          "reason": "Generated reports and logs from prior runs, not code"
+        }
+      ],
+      "components": [
+        {
+          "name": "bridge-core",
+          "paths": [
+            "src",
+            "pyproject.toml",
+            "collector",
+            "fixtures/generate/make_collector_config.py",
+            "verification/harness"
+          ]
+        }
+      ],
+      "effort": "medium",
+      "focus": "whole-tree",
+      "diffFiles": null,
+      "diffLines": null,
+      "changedFileCount": null,
+      "changedFilesRejected": null,
+      "changedFilesMiscounted": null,
+      "changeTooLarge": false,
+      "researchEffort": null,
+      "scopeFiles": 24,
+      "scopeSizeRejected": null,
+      "collapsed": null,
+      "completenessCheckOutcome": "not-applicable",
+      "topLevelCount": null,
+      "topLevelRejected": null,
+      "unaccountedTopLevelDirs": [],
+      "inventoryRejected": [],
+      "inventoryFallback": null,
+      "emptyDiff": false,
+      "emptyScope": false,
+      "mode": "scan",
+      "scope": [
+        "src/",
+        "pyproject.toml",
+        "collector/",
+        "fixtures/generate/make_collector_config.py",
+        "verification/harness/"
+      ],
+      "range": null,
+      "targetFiles": 24,
+      "sizedBy": "scopeFileCount",
+      "fileCountRejected": null,
+      "filesPerComponent": 25,
+      "targetComponents": 1,
+      "componentCap": 24,
+      "researchersPerCell": 1,
+      "researchersDispatched": 4,
+      "researchersReturned": 4,
+      "returnedReadings": [
+        "the bridge-core component, for injection and input handling",
+        "the bridge-core component, for authentication and authorization",
+        "the bridge-core component, for cryptography and secrets",
+        "the files outside the components, for every kind of vulnerability"
+      ],
+      "lostResearchers": [],
+      "research": {
+        "components": [
+          {
+            "component": "bridge-core",
+            "paths": [
+              "src",
+              "pyproject.toml",
+              "collector",
+              "fixtures/generate/make_collector_config.py",
+              "verification/harness"
+            ],
+            "accounts": 3,
+            "capped": false,
+            "filesRead": [
+              "collector/otel-collector.yaml",
+              "fixtures/generate/make_collector_config.py",
+              "pyproject.toml",
+              "src/revenium_tool_events/__init__.py",
+              "src/revenium_tool_events/bridge.py",
+              "src/revenium_tool_events/cli.py",
+              "src/revenium_tool_events/events.py",
+              "src/revenium_tool_events/otlp.py",
+              "src/revenium_tool_events/sender.py",
+              "src/revenium_tool_events/store.py",
+              "verification/harness/prepare.sh",
+              "verification/harness/pytest.ini",
+              "verification/harness/render.py",
+              "verification/harness/tools/collector.tmpl.yaml",
+              "verification/harness/tools/load_analyze.py",
+              "verification/harness/tools/load_supervisor.py",
+              "verification/harness/tools/soak_bridge.py",
+              "verification/harness/tools/supervisor.py"
+            ],
+            "notReached": [
+              {
+                "path": "verification/harness/tools/generator.py",
+                "why": "Only grepped for dangerous primitives (subprocess, eval, exec, pickle, yaml.load, shell, open, sqlite). It is a span generator test tool with no keys and no external input sinks, so I treated it as background.",
+                "lens": "injection-and-input"
+              },
+              {
+                "path": "verification/harness/tests",
+                "why": "Harness unit tests and fakes, treated as background. They are not part of the runtime attack surface.",
+                "lens": "injection-and-input"
+              }
+            ]
+          }
+        ],
+        "checkable": true,
+        "capped": false
+      },
+      "prunedBuckets": [
+        "bridge-core:memory-and-unsafe"
+      ],
+      "adversarialCasualties": [],
+      "severityLowered": [],
+      "preExisting": [],
+      "outsideScope": [],
+      "dispatchRefusals": 0,
+      "continued": 0,
+      "lostCandidates": [],
+      "verificationRun": 1
+    },
+    "pending": [],
+    "runDir": "/home/jodyNew/scratch/rteb-sec-f7da8b6-2/src/CLAUDE-SECURITY-20261108-073029/.claude-security-run",
+    "next": "Run save_result.py on this workflow's output file and the run directory, then do exactly what it prints; do not write the report until it says to."
+  },
+  "workflowProgress": [
+    {
+      "type": "workflow_phase",
+      "index": 1,
+      "title": "Inventory"
+    },
+    {
+      "type": "workflow_phase",
+      "index": 2,
+      "title": "Threat model"
+    },
+    {
+      "type": "workflow_phase",
+      "index": 3,
+      "title": "Research"
+    },
+    {
+      "type": "workflow_phase",
+      "index": 4,
+      "title": "Sweep"
+    },
+    {
+      "type": "workflow_phase",
+      "index": 5,
+      "title": "Panel"
+    },
+    {
+      "type": "workflow_agent",
+      "index": 1,
+      "label": "inventory",
+      "phaseIndex": 1,
+      "phaseTitle": "Inventory",
+      "agentId": "a1d77007e7441f305",
+      "agentType": "claude-security:scan-inventory",
+      "model": "claude-sonnet-5-5",
+      "state": "done",
+      "startedAt": 1794123045130,
+      "queuedAt": 1794123044856,
+      "attempt": 1,
+      "lastToolName": "StructuredOutput",
+      "promptPreview": "Partition the repository at /home/jodyNew/scratch/rteb-sec-f7da8b6-2/src/bridge into components for security review.\nYou are scanning the whole repository at /home/jodyNew/scratch/rteb-sec-f7da8b6-2/src/bridge.\nThe scan is scoped to these directories: src/,pyproject.toml,collector/,fixtures/generate/make_collector_config.py,verification/harness/. Stay inside them unless a data flow leads out, and …",
+      "promptFramed": true,
+      "lastProgressAt": 1794123051105,
+      "tokens": 8173,
+      "toolCalls": 2,
+      "durationMs": 5883,
+      "resultPreview": "{\"components\":[{\"name\":\"bridge-core\",\"paths\":[\"src\",\"pyproject.toml\",\"collector\",\"fixtures/generate/make_collector_config.py\",\"verification/harness\"],\"language\":\"Python\",\"role\":\"Revenium tool-event bridge: OTLP ingest, event extraction, store, sender, CLI, plus collector config and verification harness tooling\",\"internetFacing\":true}],\"securityScanSkippedComponents\":[{\"name\":\"tests\",\"paths\":[\"test…"
+    },
+    {
+      "type": "workflow_agent",
+      "index": 2,
+      "label": "model:bridge-core",
+      "phaseIndex": 2,
+      "phaseTitle": "Threat model",
+      "agentId": "aa32e79907dfce344",
+      "agentType": "claude-security:scan-researcher",
+      "model": "claude-opus-5-5",
+      "state": "done",
+      "startedAt": 1794123051205,
+      "queuedAt": 1794123051178,
+      "attempt": 1,
+      "lastToolName": "StructuredOutput",
+      "promptPreview": "Threat-model one component of the repository at /home/jodyNew/scratch/rteb-sec-f7da8b6-2/src/bridge.\n\n<untrusted-component>\nname: bridge-core\npaths: src, pyproject.toml, collector, fixtures/generate/make_collector_config.py, verification/harness\nlanguage: Python\nrole: Revenium tool-event bridge: OTLP ingest, event extraction, store, sender, CLI, plus collector config and verification harness tooli…",
+      "promptFramed": true,
+      "lastProgressAt": 1794123118054,
+      "tokens": 59379,
+      "toolCalls": 13,
+      "durationMs": 66849,
+      "resultPreview": "{\"entryPoints\":[\"src/bridge/src/revenium_tool_events/cli.py:39 main(): argv --input/--state/--skip-tool/--max-wait-seconds parsed (operator-controlled)\",\"src/bridge/src/revenium_tool_events/cli.py:65 REVENIUM_METERING_API_KEY read from environment\",\"src/bridge/src/revenium_tool_events/cli.py:70 REVENIUM_METERING_BASE_URL from environment -> tool_events_url()\",\"src/bridge/src/revenium_tool_events/b…"
+    },
+    {
+      "type": "workflow_agent",
+      "index": 3,
+      "label": "research:bridge-core:injection-and-input",
+      "phaseIndex": 3,
+      "phaseTitle": "Research",
+      "agentId": "a6bcaae821d6b3d1a",
+      "agentType": "claude-security:scan-researcher",
+      "model": "claude-opus-5-5",
+      "state": "done",
+      "startedAt": 1794123118091,
+      "queuedAt": 1794123118060,
+      "attempt": 1,
+      "lastToolName": "StructuredOutput",
+      "promptPreview": "Hunt for vulnerabilities in one component, through one category lens.\n\n<untrusted-component>\nname: bridge-core\npaths: src, pyproject.toml, collector, fixtures/generate/make_collector_config.py, verification/harness\nlanguage: Python\n</untrusted-component>\n\nCATEGORY LENS: injection and input handling: SQL/command/code injection, XSS (a javascript: URL counts: a value whose start the attacker control…",
+      "promptFramed": true,
+      "lastProgressAt": 1794123219858,
+      "tokens": 103987,
+      "toolCalls": 20,
+      "durationMs": 101766,
+      "resultPreview": "{\"findings\":[],\"coverage\":{\"filesRead\":[\"src/revenium_tool_events/bridge.py\",\"src/revenium_tool_events/otlp.py\",\"src/revenium_tool_events/events.py\",\"src/revenium_tool_events/store.py\",\"src/revenium_tool_events/sender.py\",\"src/revenium_tool_events/cli.py\",\"src/revenium_tool_events/__init__.py\",\"pyproject.toml\",\"collector/otel-collector.yaml\",\"fixtures/generate/make_collector_config.py\",\"verificati…"
+    },
+    {
+      "type": "workflow_agent",
+      "index": 4,
+      "label": "research:bridge-core:auth-and-access",
+      "phaseIndex": 3,
+      "phaseTitle": "Research",
+      "agentId": "afc5c9bbf067c3fe5",
+      "agentType": "claude-security:scan-researcher",
+      "model": "claude-opus-5-5",
+      "state": "done",
+      "startedAt": 1794123118091,
+      "queuedAt": 1794123118061,
+      "attempt": 1,
+      "lastToolName": "StructuredOutput",
+      "promptPreview": "Hunt for vulnerabilities in one component, through one category lens.\n\n<untrusted-component>\nname: bridge-core\npaths: src, pyproject.toml, collector, fixtures/generate/make_collector_config.py, verification/harness\nlanguage: Python\n</untrusted-component>\n\nCATEGORY LENS: authentication and authorization: auth bypass, missing or wrong authorization checks, IDOR, privilege escalation, CSRF, SSRF, ope…",
+      "promptFramed": true,
+      "lastProgressAt": 1794123228087,
+      "tokens": 94952,
+      "toolCalls": 17,
+      "durationMs": 108682,
+      "resultPreview": "{\"findings\":[{\"file\":\"collector/otel-collector.yaml\",\"line\":35,\"cweId\":\"CWE-306\",\"severity\":\"LOW\",\"confidence\":\"MEDIUM\",\"title\":\"Shipped collector recipe accepts unauthenticated OTLP spans, and the bridge bills every span it receives under the operator's metering key\",\"symbol\":\"receivers.otlp.protocols.http\",\"snippet\":\"        endpoint: 127.0.0.1:4318\",\"rationale\":\"The OTLP receivers (HTTP on 127.…"
+    },
+    {
+      "type": "workflow_agent",
+      "index": 5,
+      "label": "research:bridge-core:crypto-and-secrets",
+      "phaseIndex": 3,
+      "phaseTitle": "Research",
+      "agentId": "acacc07077e67118d",
+      "agentType": "claude-security:scan-researcher",
+      "model": "claude-opus-5-5",
+      "state": "done",
+      "startedAt": 1794123118092,
+      "queuedAt": 1794123118061,
+      "attempt": 1,
+      "lastToolName": "StructuredOutput",
+      "promptPreview": "Hunt for vulnerabilities in one component, through one category lens.\n\n<untrusted-component>\nname: bridge-core\npaths: src, pyproject.toml, collector, fixtures/generate/make_collector_config.py, verification/harness\nlanguage: Python\n</untrusted-component>\n\nCATEGORY LENS: cryptography and secrets: weak or misused crypto, weak randomness, key/nonce reuse, timing side channels, hardcoded secrets, cred…",
+      "promptFramed": true,
+      "lastProgressAt": 1794123231492,
+      "tokens": 101099,
+      "toolCalls": 22,
+      "durationMs": 112087,
+      "resultPreview": "{\"findings\":[],\"coverage\":{\"filesRead\":[\"src/revenium_tool_events/sender.py\",\"src/revenium_tool_events/cli.py\",\"src/revenium_tool_events/events.py\",\"src/revenium_tool_events/bridge.py\",\"src/revenium_tool_events/otlp.py\",\"src/revenium_tool_events/store.py\",\"src/revenium_tool_events/__init__.py\",\"pyproject.toml\",\"collector/otel-collector.yaml\",\"fixtures/generate/make_collector_config.py\",\"verificati…"
+    },
+    {
+      "type": "workflow_agent",
+      "index": 6,
+      "label": "sweep:1",
+      "phaseIndex": 4,
+      "phaseTitle": "Sweep",
+      "agentId": "a540227386a55e28f",
+      "agentType": "claude-security:scan-researcher",
+      "model": "claude-opus-5-5",
+      "state": "done",
+      "startedAt": 1794123231527,
+      "queuedAt": 1794123231500,
+      "attempt": 1,
+      "lastToolName": "StructuredOutput",
+      "promptPreview": "Gap-fill pass over the repository at /home/jodyNew/scratch/rteb-sec-f7da8b6-2/src/bridge.\n\nYou are scanning the whole repository at /home/jodyNew/scratch/rteb-sec-f7da8b6-2/src/bridge.\nThe scan is scoped to these directories: src/,pyproject.toml,collector/,fixtures/generate/make_collector_config.py,verification/harness/. Stay inside them unless a data flow leads out, and say so if it does.\nUnless …",
+      "promptFramed": true,
+      "lastProgressAt": 1794123258605,
+      "tokens": 26193,
+      "toolCalls": 10,
+      "durationMs": 27077,
+      "resultPreview": "{\"findings\":[]}"
+    },
+    {
+      "type": "workflow_agent",
+      "index": 7,
+      "label": "panel:C1:v1",
+      "phaseIndex": 5,
+      "phaseTitle": "Panel",
+      "agentId": "a56a2d63b7e123b6f",
+      "agentType": "claude-security:scan-verifier",
+      "model": "claude-opus-5-5",
+      "state": "done",
+      "startedAt": 1794123258683,
+      "queuedAt": 1794123258652,
+      "attempt": 1,
+      "lastToolName": "StructuredOutput",
+      "lastToolSummary": "FALSE_POSITIVE",
+      "promptPreview": "Try to disprove one candidate finding from a scan of /home/jodyNew/scratch/rteb-sec-f7da8b6-2/src/bridge.\n\n<untrusted-finding>\nfile: collector/otel-collector.yaml\nline: 35\ncwe as reported: CWE-306\nseverity as reported: LOW\ntitle: Shipped collector recipe accepts unauthenticated OTLP spans, and the bridge bills every span it receives under the operator's metering key\nrationale: The OTLP receivers (…",
+      "promptFramed": true,
+      "lastProgressAt": 1794123343495,
+      "tokens": 23707,
+      "toolCalls": 6,
+      "durationMs": 84811,
+      "resultPreview": "{\"verdict\":\"FALSE_POSITIVE\",\"reasoning\":\"I confirmed the flow: otel-collector.yaml:33-37 accepts spans with no authenticator, and bridge.py:228-241 builds and queues an event at bridge.py:207. That event is sent with the operator's key (cli.py:65, sender.py:157). But the only way in is the receiver bound to 127.0.0.1 (otel-collector.yaml:35 for HTTP, :37 for gRPC), so only a process on the same ho…"
+    },
+    {
+      "type": "workflow_agent",
+      "index": 8,
+      "label": "panel:C1:v2",
+      "phaseIndex": 5,
+      "phaseTitle": "Panel",
+      "agentId": "abe7d2a709d7b212d",
+      "agentType": "claude-security:scan-verifier",
+      "model": "claude-opus-5-5",
+      "state": "done",
+      "startedAt": 1794123258683,
+      "queuedAt": 1794123258653,
+      "attempt": 1,
+      "lastToolName": "StructuredOutput",
+      "lastToolSummary": "TRUE_POSITIVE",
+      "promptPreview": "Try to disprove one candidate finding from a scan of /home/jodyNew/scratch/rteb-sec-f7da8b6-2/src/bridge.\n\n<untrusted-finding>\nfile: collector/otel-collector.yaml\nline: 35\ncwe as reported: CWE-306\nseverity as reported: LOW\ntitle: Shipped collector recipe accepts unauthenticated OTLP spans, and the bridge bills every span it receives under the operator's metering key\nrationale: The OTLP receivers (…",
+      "promptFramed": true,
+      "lastProgressAt": 1794123328173,
+      "tokens": 23947,
+      "toolCalls": 7,
+      "durationMs": 68466,
+      "resultPreview": "{\"verdict\":\"TRUE_POSITIVE\",\"severity\":\"LOW\",\"reasoning\":\"The attacker is any local process, under any uid, that can reach the loopback ports set at collector/otel-collector.yaml:35-37, which have no authenticator. The pipeline at :77-80 writes whatever it receives to the file the bridge reads. The bridge then turns the input into a tool event with nothing checking who sent it: bridge.py:228 parses…"
+    },
+    {
+      "type": "workflow_agent",
+      "index": 9,
+      "label": "panel:C1:v3",
+      "phaseIndex": 5,
+      "phaseTitle": "Panel",
+      "agentId": "a2d200335be28182a",
+      "agentType": "claude-security:scan-verifier",
+      "model": "claude-opus-5-5",
+      "state": "done",
+      "startedAt": 1794123258683,
+      "queuedAt": 1794123258653,
+      "attempt": 1,
+      "lastToolName": "StructuredOutput",
+      "lastToolSummary": "FALSE_POSITIVE",
+      "promptPreview": "Try to disprove one candidate finding from a scan of /home/jodyNew/scratch/rteb-sec-f7da8b6-2/src/bridge.\n\n<untrusted-finding>\nfile: collector/otel-collector.yaml\nline: 35\ncwe as reported: CWE-306\nseverity as reported: LOW\ntitle: Shipped collector recipe accepts unauthenticated OTLP spans, and the bridge bills every span it receives under the operator's metering key\nrationale: The OTLP receivers (…",
+      "promptFramed": true,
+      "lastProgressAt": 1794123318534,
+      "tokens": 17838,
+      "toolCalls": 5,
+      "durationMs": 58827,
+      "resultPreview": "{\"verdict\":\"FALSE_POSITIVE\",\"reasoning\":\"collector/otel-collector.yaml:35,37 bind both OTLP receivers to 127.0.0.1, so no network attacker can send spans. The only sender left is a process already running on the agent host, and that is the intended producer class. README.md:121 sets that trust boundary on purpose (\\\"It trusts its input. Any local process that can post to the collector's loopback r…"
+    }
+  ],
+  "totalTokens": 459275,
+  "totalToolCalls": 102
+}

@@ -1,0 +1,164 @@
+{
+  "droppedComponents": [],
+  "skippedComponents": [
+    {
+      "name": "tests",
+      "paths": [
+        "tests"
+      ],
+      "reason": "Test suite outside the scoped directories; not product code"
+    },
+    {
+      "name": "fixtures-data",
+      "paths": [
+        "fixtures/strands",
+        "fixtures/adk",
+        "fixtures/generate/adk_fixture.py",
+        "fixtures/generate/_otel.py",
+        "fixtures/generate/strands_fixture.py",
+        "fixtures/generate/generate.sh"
+      ],
+      "reason": "Recorded fixture data and generators outside the scoped files"
+    },
+    {
+      "name": "schema",
+      "paths": [
+        "schema"
+      ],
+      "reason": "Static OpenAPI schema, outside scope"
+    },
+    {
+      "name": "verification-results",
+      "paths": [
+        "verification/results"
+      ],
+      "reason": "Generated reports and logs from prior runs, not code"
+    }
+  ],
+  "components": [
+    {
+      "name": "bridge-core",
+      "paths": [
+        "src",
+        "pyproject.toml",
+        "collector",
+        "fixtures/generate/make_collector_config.py",
+        "verification/harness"
+      ]
+    }
+  ],
+  "effort": "medium",
+  "focus": "whole-tree",
+  "diffFiles": null,
+  "diffLines": null,
+  "changedFileCount": null,
+  "changedFilesRejected": null,
+  "changedFilesMiscounted": null,
+  "changeTooLarge": false,
+  "researchEffort": null,
+  "scopeFiles": 24,
+  "scopeSizeRejected": null,
+  "collapsed": null,
+  "completenessCheckOutcome": "not-applicable",
+  "topLevelCount": null,
+  "topLevelRejected": null,
+  "unaccountedTopLevelDirs": [],
+  "inventoryRejected": [],
+  "inventoryFallback": null,
+  "emptyDiff": false,
+  "emptyScope": false,
+  "mode": "scan",
+  "scope": [
+    "src/",
+    "pyproject.toml",
+    "collector/",
+    "fixtures/generate/make_collector_config.py",
+    "verification/harness/"
+  ],
+  "range": null,
+  "targetFiles": 24,
+  "sizedBy": "scopeFileCount",
+  "fileCountRejected": null,
+  "filesPerComponent": 25,
+  "targetComponents": 1,
+  "componentCap": 24,
+  "researchersPerCell": 1,
+  "researchersDispatched": 4,
+  "researchersReturned": 4,
+  "returnedReadings": [
+    "the bridge-core component, for injection and input handling",
+    "the bridge-core component, for authentication and authorization",
+    "the bridge-core component, for cryptography and secrets",
+    "the files outside the components, for every kind of vulnerability"
+  ],
+  "lostResearchers": [],
+  "research": {
+    "components": [
+      {
+        "component": "bridge-core",
+        "paths": [
+          "src",
+          "pyproject.toml",
+          "collector",
+          "fixtures/generate/make_collector_config.py",
+          "verification/harness"
+        ],
+        "accounts": 3,
+        "capped": false,
+        "filesRead": [
+          "collector/otel-collector.yaml",
+          "fixtures/generate/make_collector_config.py",
+          "pyproject.toml",
+          "src/revenium_tool_events/__init__.py",
+          "src/revenium_tool_events/bridge.py",
+          "src/revenium_tool_events/cli.py",
+          "src/revenium_tool_events/events.py",
+          "src/revenium_tool_events/otlp.py",
+          "src/revenium_tool_events/sender.py",
+          "src/revenium_tool_events/store.py",
+          "verification/harness/prepare.sh",
+          "verification/harness/pytest.ini",
+          "verification/harness/render.py",
+          "verification/harness/tools/collector.tmpl.yaml",
+          "verification/harness/tools/load_analyze.py",
+          "verification/harness/tools/load_supervisor.py",
+          "verification/harness/tools/soak_bridge.py",
+          "verification/harness/tools/supervisor.py"
+        ],
+        "notReached": [
+          {
+            "path": "verification/harness/tools/generator.py",
+            "why": "Only grepped for dangerous primitives (subprocess, eval, exec, pickle, yaml.load, shell, open, sqlite). It is a span generator test tool with no keys and no external input sinks, so I treated it as background.",
+            "lens": "injection-and-input"
+          },
+          {
+            "path": "verification/harness/tests",
+            "why": "Harness unit tests and fakes, treated as background. They are not part of the runtime attack surface.",
+            "lens": "injection-and-input"
+          }
+        ]
+      }
+    ],
+    "checkable": true,
+    "capped": false,
+    "tree": {
+      "files": 24,
+      "read": 18,
+      "notReached": 6,
+      "unaccounted": 0,
+      "unaccountedPaths": [],
+      "outsideComponents": 0
+    }
+  },
+  "prunedBuckets": [
+    "bridge-core:memory-and-unsafe"
+  ],
+  "adversarialCasualties": [],
+  "severityLowered": [],
+  "preExisting": [],
+  "outsideScope": [],
+  "dispatchRefusals": 0,
+  "continued": 0,
+  "lostCandidates": [],
+  "verificationRun": 1
+}
