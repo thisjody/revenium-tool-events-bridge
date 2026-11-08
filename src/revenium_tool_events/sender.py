@@ -158,7 +158,7 @@ class HttpSender:
             "Content-Type": "application/json",
             "Accept": "application/json",
             "Idempotency-Key": transaction_id,
-            "User-Agent": "revenium-tool-events-bridge/0.1",
+            "User-Agent": "revenium-tool-events-bridge/0.2",
         }
 
     def close(self) -> None:

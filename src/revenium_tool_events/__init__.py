@@ -10,4 +10,4 @@ __all__ = [
     "Bridge", "Config", "HttpSender", "Span", "Store",
     "build_event", "iter_spans", "tool_events_url", "transaction_id",
 ]
-__version__ = "0.1.0"
+__version__ = "0.2.0"

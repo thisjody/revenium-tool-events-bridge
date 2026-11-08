@@ -63,7 +63,7 @@ class ByTool:
 # -- head-of-line blocking ---------------------------------------------------------
 @pytest.mark.parametrize("poison", [500, 503, 422, 400, "timeout"])
 def test_a_poison_event_does_not_stop_the_events_behind_it(poison, tmp_path):
-    """FAILS ON 0.1.0 for 5xx/timeout: the first failure ended the flush, so nothing behind it was sent."""
+    """FAILS ON 9643dbc for 5xx/timeout: the first failure ended the flush, so nothing behind it was sent."""
     sender = ByTool({"poison": poison} if poison != "timeout" else {}, raise_for={"poison"} if poison == "timeout" else ())
     now = [1000.0]
     bridge = _bridge(tmp_path, _tool_lines(["poison", "good_1", "good_2", "good_3"]), sender, now)
@@ -80,7 +80,7 @@ def test_a_poison_event_does_not_stop_the_events_behind_it(poison, tmp_path):
 
 @pytest.mark.parametrize("status", [400, 413, 422, 409])
 def test_a_permanently_rejected_event_is_dead_lettered_with_its_status(status, tmp_path, caplog):
-    """FAILS ON 0.1.0: there was no dead-letter table."""
+    """FAILS ON 9643dbc: there was no dead-letter table."""
     caplog.set_level(logging.DEBUG)
     sender = ByTool({"poison": status})
     now = [1000.0]
@@ -101,7 +101,7 @@ def test_a_permanently_rejected_event_is_dead_lettered_with_its_status(status, t
 
 
 def test_a_transient_failure_retries_with_backoff_and_is_stored_exactly_once(tmp_path, revenium):
-    """FAILS ON 0.1.0: the first 503 ended the flush, so the event behind it waited too."""
+    """FAILS ON 9643dbc: the first 503 ended the flush, so the event behind it waited too."""
     flaky = _tid(0)
     revenium.fail_keys[flaky] = 3
     now = [1000.0]
@@ -199,7 +199,7 @@ def test_status_on_a_missing_state_file_does_not_create_one(tmp_path):
 
 # -- bounded pending scan -----------------------------------------------------------------
 def test_ingest_only_rescans_pending_spans_of_the_traces_it_touched(tmp_path, monkeypatch):
-    """FAILS ON 0.1.0: every line re-resolved every pending orphan."""
+    """FAILS ON 9643dbc: every line re-resolved every pending orphan."""
     orphans = [S.line(S.tool(f"{i:x}".rjust(16, "c"), "f" * 16, f"orphan{i}", trace=f"{i:x}".rjust(32, "1")))
                for i in range(50)]
     now = [1000.0]
