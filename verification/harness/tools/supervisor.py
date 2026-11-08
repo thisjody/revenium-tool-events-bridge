@@ -242,7 +242,7 @@ class Procs:
         env["SOAK_SENDS"] = self.sends
         out = open(os.path.join(self.root, "logs", "bridge.log"), "ab")
         argv = [VENV_PY, "-I", os.path.join(TOOLS_DIR, "soak_bridge.py"), BRIDGE_SRC, "tail",
-                "--input", self.input, "--state", self.state, "--max-rps", "20",
+                "--input", self.input, "--state", self.state,
                 "--max-wait-seconds", str(self.prof["max_wait_s"])]
         self.bridge = spawn(argv, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
                                        env=env, start_new_session=True)

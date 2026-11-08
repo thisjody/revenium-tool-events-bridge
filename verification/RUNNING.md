@@ -144,7 +144,7 @@ printf '%s\n%s\n' "$MK" "$RK" | "$H/venv/bin/python" -I "$H/load1/tools/load_sup
 ```
 
 The load test has two stages:
-- **Stepped constant rates:** 5, 10 and 20 tool spans/s for 120 s each, with `--max-rps 100` (the bridge default) and a drain between steps. A step counts as saturated when its backlog at the end exceeds max(30, 15% of the step's spans). The steps stop after two saturated steps, or before a step that would take the run past 5,400 spans (a 5,900 budget less 500 kept for the next stage). With these three steps that budget never binds.
+- **Stepped constant rates:** 5, 10 and 20 tool spans/s for 120 s each, with sends paced at 100/s (fixed in the bridge) and a drain between steps. A step counts as saturated when its backlog at the end exceeds max(30, 15% of the step's spans). The steps stop after two saturated steps, or before a step that would take the run past 5,400 spans (a 5,900 budget less 500 kept for the next stage). With these three steps that budget never binds.
 - **SIGTERM under backlog:** 5/s for 90 s. The bridge is stopped at 10 s and restarted at 70 s, then sent SIGTERM 4 s after the restart. The result records the backlog at that moment, how long the bridge took to exit, and how long the backlog took to drain.
 
 It then reconciles exactly like the soak (`RESULT.md`, `result.json`). `RESULT.load.md` adds, per step: offered and delivered rate, POST latency p50/p95/p99/max, bridge overhead between POSTs, backlog start/end/max and slope, drain time, bridge CPU and RSS. It also gives the delivered ceiling while the bridge was never idle, 429s, and slow POSTs (over 2.9 s, 5 s, 9 s). Its key scan goes to `key_hygiene.json`.
@@ -160,7 +160,7 @@ for i in 1 2 3; do
 done
 ```
 
-`--chaos-shift-s` staggers the fixed schedules so the instances aren't all killed at the same second. Don't shift a schedule past its profile's duration: chaos that never runs fails the verdict. Each soak bridge runs with `--max-rps 20` and the load test's with 100, so their total stays under Revenium's 100 requests/s per key only if you don't stack a load test on top of several soaks. A load run can share the box with soaks. Its prefix keeps its rows apart.
+`--chaos-shift-s` staggers the fixed schedules so the instances aren't all killed at the same second. Don't shift a schedule past its profile's duration: chaos that never runs fails the verdict. Every bridge paces its sends at 100/s, Revenium's per-key limit, so instances sharing a key can together go over it while they drain a backlog. Revenium then answers 429, and the bridge waits and resends under the same key; nothing is shed. A load run can share the box with soaks. Its prefix keeps its rows apart.
 
 ## 4. Reading RESULT.md
 

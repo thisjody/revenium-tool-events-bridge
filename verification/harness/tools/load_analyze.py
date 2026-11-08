@@ -103,7 +103,7 @@ f2 = lambda x, n=2: "-" if x is None else f"{x:.{n}f}"
 L = []
 v = res["verdict"]
 L.append(f"# Revenium tool-events bridge load test {NAME} ({SHA}): correctness {v}\n")
-L.append(f"Bridge commit {SHA}, `tail` mode, defaults (`--max-rps 100`, sequential sends), "
+L.append(f"Bridge commit {SHA}, `tail` mode, defaults (sends paced at 100/s, sequential), "
          f"`--max-wait-seconds 120`, collector rotation 100 MB (the repo recipe), against https://api.revenium.ai. "
          f"Window (span end times): {res['window']['first_end']} to {res['window']['last_end']}. Tool prefix `{NAME}_`.\n")
 L.append("## 1. Throughput by step\n")

@@ -45,7 +45,7 @@ class Procs(S.Procs):
         env["REVENIUM_METERING_API_KEY"] = self._mk
         env["SOAK_SENDS"] = self.sends
         out = open(os.path.join(self.root, "logs", "bridge.log"), "ab")
-        # bridge defaults: --max-rps 100 (Revenium's per-key limit); agent wait 120 s
+        # bridge: sends paced at 100/s (fixed; Revenium's per-key limit); agent wait 120 s
         argv = [S.VENV_PY, "-I", os.path.join(S.TOOLS_DIR, "soak_bridge.py"), S.BRIDGE_SRC, "tail",
                 "--input", self.input, "--state", self.state, "--max-wait-seconds", "120"]
         self.bridge = S.spawn(argv, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
