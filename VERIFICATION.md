@@ -8,7 +8,7 @@ Each tool span that reaches the collector is billed exactly once, with the right
 
 ## This commit
 
-This is version 0.2.0. The runtime code under test is 0597bbf's. Every commit after it touches only tests, `verification/` and docs: `git diff --quiet 0597bbf HEAD -- src/ pyproject.toml collector/` exits 0. Version 0.2.0 was cut down to the core promise (see [What was found and fixed](#what-was-found-and-fixed)), so no result from 0.1.x carries over. Everything in this table ran on the 0.2.0 runtime.
+This is version 0.2.0. The runtime code under test is 0597bbf's. Every commit after it touches only tests, `verification/` and docs: `git diff --quiet 0597bbf HEAD -- src/ pyproject.toml collector/` exits 0. Version 0.2.0 was cut down to the core promise (see [What was found and fixed](#what-was-found-and-fixed)), so no result from 0.1.x carries over. Everything in this table ran on the 0.2.0 runtime, except the first fix-diff and whole-tree reviews in the blind-review row, which were on 354ec5e (0.1.x) and are listed for their history.
 
 | Check | Commit | Result | Evidence |
 |---|---|---|---|
@@ -60,7 +60,7 @@ The missing event (`ea72491f-735b-5e13-a63f-bc19c5d1105d`) is a `soak6a_lookup` 
 - Revenium's analytics counts all 496 `soak6a_lookup` events, this one included;
 - the line-item pull was complete (every row the team holds, checked against the row count), and the event was still missing on a separate recheck pull ([recheck](verification/results/soak-soak6a/RESULT.recheck.md)).
 
-Our live acceptance run on 11/4 (its record is outside this repo; see the README's [Verified live](README.md#verified-live)) saw the same thing: the first events a new tenant received were accepted and counted in analytics, with no line items. Our reading is that a line item can be lost when Revenium first sees a new tool name, close in time to another new one. We haven't proven that from Revenium's side; the bridge has no way to see it. Every other event in this soak, the two 1-hour soaks, the load test and the rehearsal, was billed exactly once.
+Our live acceptance run on 11/4 (its record is outside this repo; see the README's [Verified live](README.md#verified-live)) saw the same thing: the first events a new tenant received were accepted and counted in analytics, with no line items. Our reading is that a line item can be lost when Revenium first sees a new tool name, close in time to another new one. We haven't proven that from Revenium's side; the bridge has no way to see it. Every other event in this soak, the two 1-hour soaks and the load test, and every rehearsal span that reached the collector, was billed exactly once.
 
 The same soak also listed 2 spans whose attribution wait ran out before their agent span arrived; they were billed without the job, organization and product, and one also without its agent. That is the wait doing what the README says, and it isn't in the verdict.
 
