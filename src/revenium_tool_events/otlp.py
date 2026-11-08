@@ -39,13 +39,15 @@ _NAME_KEYS = frozenset(
     {"gen_ai.agent.name", "revenium.agent.name", "revenium.organization.name", "revenium.product.name"}
 )
 _IDENT = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.:/@+-]{0,127}$")
+# A job id may be as long as Revenium's agenticJobId allows (255); events.py applies Revenium's own pattern.
+_JOB_IDENT = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.:/@+-]{0,254}$")
 _NAME = re.compile(r"^(?=.{1,128}$)(?!.*\d[\d -]{6,}\d)[A-Za-z0-9_][A-Za-z0-9_.:/@+-]*(?: [A-Za-z0-9_.:/@+-]+){0,3}$")
 _SPAN_NAME = re.compile(r"^(execute_tool|invoke_agent) [A-Za-z0-9_][A-Za-z0-9_.:/@+-]{0,127}$")
 
 
 def _clean(key: str, value: str) -> Optional[str]:
     value = value.strip()
-    pattern = _NAME if key in _NAME_KEYS else _IDENT
+    pattern = _NAME if key in _NAME_KEYS else _JOB_IDENT if key == "revenium.job.id" else _IDENT
     return value if pattern.match(value) else None
 
 STATUS_ERROR = 2  # OTLP Status.StatusCode STATUS_CODE_ERROR
