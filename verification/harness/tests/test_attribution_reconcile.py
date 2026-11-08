@@ -17,7 +17,14 @@ from test_harness import FakeLog, load
 
 SEED = 61107
 N_TRACES = 300
-FIX_LINE = "                if explicit and waited:\n"  # 9a992ca: a span that names its agent still waits
+# The wait in the current Bridge._walk: at a missing ancestor, every span (one that names its agent too) waits unless its
+# wait is over. 9a992ca introduced the wait for a span that names its agent; 2b65e4b rewrote that line to this form.
+WAIT_BLOCK = ("            if row is None:\n"
+              "                if waited:\n"
+              "                    break\n"
+              "                return _WAIT\n")
+# The planted defect: a span that names its agent stops at the first missing ancestor instead of waiting (9a992ca reverted).
+MUTANT_BLOCK = WAIT_BLOCK.replace("                if waited:\n", "                if explicit or waited:\n")
 
 
 def _soak(tmp_path, monkeypatch, src):
@@ -61,8 +68,11 @@ def _mutant_src(tmp_path):
     shutil.copytree(os.path.join(F.REPO, "src"), dst)
     p = dst / "revenium_tool_events" / "bridge.py"
     s = p.read_text()
-    assert s.count(FIX_LINE) == 1, "the 9a992ca fix line moved; update the planted defect"
-    p.write_text(s.replace(FIX_LINE, "                if explicit:\n"))
+    assert s.count(WAIT_BLOCK) == 1, "Bridge._walk's wait block moved; re-plant the defect against the current code"
+    assert "explicit = " in s, "Bridge._walk no longer names the span's own agent `explicit`; re-plant the defect"
+    m = s.replace(WAIT_BLOCK, MUTANT_BLOCK)
+    assert m != s and m.count(MUTANT_BLOCK) == 1 and m.count(WAIT_BLOCK) == 0  # planted exactly once
+    p.write_text(m)
     return str(dst)
 
 
