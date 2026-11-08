@@ -11,9 +11,12 @@ from __future__ import annotations
 
 import base64
 import binascii
+import logging
 import re
 from dataclasses import dataclass, field
 from typing import Any, Dict, Iterator, List, Mapping, Optional
+
+log = logging.getLogger("revenium_tool_events")
 
 # Span and resource attributes the bridge is allowed to read. Nothing else is.
 _KEEP = frozenset(
@@ -197,6 +200,10 @@ def iter_spans(request: Mapping[str, Any]) -> Iterator[Span]:
                 trace_id = _hex_id(sp.get("traceId"), 32)
                 span_id = _hex_id(sp.get("spanId"), 16)
                 if not trace_id or not span_id:
+                    # Ids only: a value that can't be read is never logged, it may be anything.
+                    log.warning("skipping a span whose %s can't be read (traceId %s, spanId %s)",
+                                " and ".join(n for n, v in (("traceId", trace_id), ("spanId", span_id)) if not v),
+                                trace_id or "unreadable", span_id or "unreadable")
                     continue
                 status = sp.get("status") or {}
                 attrs = _attrs(sp.get("attributes"))
