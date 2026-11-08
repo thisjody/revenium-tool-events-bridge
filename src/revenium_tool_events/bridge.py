@@ -29,7 +29,6 @@ in the outbox, and nothing here raises into the process that produced the spans.
 
 from __future__ import annotations
 
-import hashlib
 import json
 import logging
 import os
@@ -41,7 +40,7 @@ from typing import Callable, FrozenSet, Optional, Protocol, Tuple
 from .events import build_event, dynamic_tool_id, encode, invalid, is_tool_run, off_allow_list, tool_name
 from .otlp import Span, iter_spans
 from .sender import HALT, MAX_RETRY_AFTER, REJECTED, RETRY, SENT, SendResult
-from .store import DYNAMIC_TOOL_ID, INVALID, OUTBOX_FULL, REJECTED_BY_REVENIUM, RETRY_WINDOW_SECONDS, Store
+from .store import DYNAMIC_TOOL_ID, INVALID, REJECTED_BY_REVENIUM, RETRY_WINDOW_SECONDS, Store
 
 log = logging.getLogger("revenium_tool_events")
 
@@ -58,9 +57,6 @@ class Config:
     max_wait_seconds: float = 900.0
     # Span skeletons older than this are forgotten.
     span_ttl_seconds: float = 86400.0
-    # Ready events kept while Revenium is unreachable; beyond this the oldest
-    # are dead-lettered (reason "outbox_full").
-    max_outbox: int = 100_000
     flush_batch: int = 500
     # A flush hands back after this long, even with more due, so the input is
     # read again (a collector rotation is followed between slices, not missed
@@ -113,11 +109,6 @@ class Config:
 
 
 _WAIT = object()
-HARD_CEILING_FACTOR = 10  # uncapped passes still trim beyond max_outbox * this
-# Bytes at the end of the last line read whose SHA-256 is kept to recognise the file at the stored
-# offset. Most lines are shorter, so it covers the whole line, span ids and times included; the last
-# 64 bytes of two exports are often the same. Bounded, so the check stays O(1) per read.
-_TAIL = 64 * 1024
 
 
 class Bridge:
@@ -256,19 +247,16 @@ class Bridge:
                     log.info("execute_tool span %s names no usable tool; not sent", span.span_id)
             self._release_pending(now, trace_ids={s.trace_id for s in spans})
             self.store.set_offset(end_offset)
-            self.store.set_tail(line[-_TAIL:])
             self.store.commit()
         except Exception:
             self.store.rollback()
             raise
 
-    def tick(self, cap: bool = True) -> int:
+    def tick(self) -> None:
         """Housekeeping with no new input: time out waits, prune, trim.
 
-        Returns how many unsent events the outbox cap dead-lettered (reason ``outbox_full``).
-        ``cap=False`` leaves the cap for later: ``tail`` applies it only after a pass that
-        couldn't send, so a large backlog read in one poll isn't dead-lettered while
-        Revenium is healthy.
+        The outbox is never trimmed: an event waiting out an outage stays queued, on disk,
+        however long the outage.
         """
         self._no_open_transaction("housekeeping")
         now = self.clock()
@@ -279,11 +267,6 @@ class Bridge:
             self.store.prune_outbox(now - self.config.span_ttl_seconds)
             self.store.prune_done(now - self.config.dedupe_seconds)
             expired = self.store.expire_retries(now - self.config.retry_window_seconds, now)
-            # Uncapped (Revenium healthy, a backlog draining) the outbox may still not grow
-            # past a hard ceiling: degraded sending or input faster than one bridge can send
-            # would otherwise grow it without bound.
-            limit = self.config.max_outbox if cap else self.config.max_outbox * HARD_CEILING_FACTOR
-            dropped = self.store.trim_outbox(limit, now)
             forgotten = self.store.trim_dead_letter(self.config.max_dead_letter)
             spans_forgotten = self.store.trim_spans(self.config.max_spans)
             self.store.commit()
@@ -292,13 +275,10 @@ class Bridge:
             raise
         if expired:
             log.error("%d tool events still failing after the retry window; dead-lettered", expired)
-        if dropped:
-            log.error("outbox full: dead-lettered the %d oldest unsent tool events (%s)", dropped, OUTBOX_FULL)
         if forgotten:
             log.error("dead-letter table full: forgot the %d oldest entries", forgotten)
         if spans_forgotten:
             log.warning("span table full: forgot the %d oldest span skeletons", spans_forgotten)
-        return dropped
 
     def drain(self) -> None:
         """Release every pending tool span now (used at shutdown of a one-shot run)."""
@@ -348,7 +328,7 @@ class Bridge:
             return counts
         self._no_open_transaction("send")
         now = self.clock()
-        # The retry window holds in every mode, `once` included, not only in tick().
+        # The retry window holds at the start of every pass, not only in tick().
         expired = self.store.expire_retries(now - self.config.retry_window_seconds, now)
         if expired:
             log.error("%d tool events still failing after the retry window; dead-lettered", expired)
@@ -408,10 +388,7 @@ class Bridge:
                 elif result.outcome == REJECTED:
                     # Resending the same body can't succeed. Set it aside for an operator.
                     log.error("tool event %s dead-lettered: HTTP %s %s", tid, result.status, result.code)
-                    # Not this event's first POST (``marked`` false): an earlier one may be stored, and
-                    # the row keeps its first attempt so requeue still refuses it past the window.
-                    self.store.dead_letter(tid, result.status, result.code, REJECTED_BY_REVENIUM, self.clock(),
-                                           first_post=marked)
+                    self.store.dead_letter(tid, result.status, result.code, REJECTED_BY_REVENIUM, self.clock())
                     streak = 0
                     rejected_streak += 1
                     if rejected_streak >= self.config.pause_after_rejections:
@@ -422,7 +399,7 @@ class Bridge:
                 elif result.outcome == HALT:
                     # The endpoint or the key is wrong for every event, not this one: hold them all.
                     # Nothing was stored, so this POST doesn't start the retry window and doesn't
-                    # count as an attempt: a requeue later must not take it for one that may have landed.
+                    # count as an attempt.
                     if marked:
                         self.store.unmark_attempted(tid)
                     log.error("Revenium refused the request (HTTP %s); holding the outbox", result.status)
@@ -461,7 +438,7 @@ class Bridge:
                     break  # the oversized line isn't finished yet
                 offset += skipped
                 log.warning("skipped an input line over %d bytes", cap)
-                self._save_position(offset, b"")
+                self._save_position(offset)
                 continue
             if not line or not line.endswith(b"\n"):
                 break  # EOF, or a line still being written
@@ -470,14 +447,13 @@ class Bridge:
                 self.ingest_line(line, offset)
                 lines += 1
             else:
-                self._save_position(offset, line[-_TAIL:])
+                self._save_position(offset)
         return lines
 
-    def _save_position(self, offset: int, tail: bytes) -> None:
+    def _save_position(self, offset: int) -> None:
         self.store.begin()
         try:
             self.store.set_offset(offset)
-            self.store.set_tail(tail)
             self.store.commit()
         except Exception:
             self.store.rollback()  # never leave a transaction open for the next writer
@@ -526,21 +502,14 @@ class Bridge:
             self.store.set_position(self._file_id, 0)
 
     def _truncated(self) -> bool:
-        """The open file no longer holds what was read up to the stored offset.
+        """The open file is shorter than the stored offset (judged on the open handle).
 
-        Judged on the open handle. A size below the offset is a truncation; so is a
-        size at or past it whose bytes just before the offset don't match the
-        fingerprint of the last ones read: the file was truncated and written again
-        before this poll.
+        Only rename rotation is supported, which is what the collector's file exporter
+        does. A file truncated in place (copytruncate) is noticed only while it is still
+        shorter than the offset; it is then read from the start, and the Idempotency-Key
+        covers lines read again within Revenium's 24 hours.
         """
-        offset = self.store.offset()
-        if os.fstat(self._fh.fileno()).st_size < offset:
-            return True
-        n, digest = self.store.tail()
-        if not offset or not n or n > offset:
-            return False
-        self._fh.seek(offset - n)
-        return hashlib.sha256(self._fh.read(n)).hexdigest() != digest
+        return os.fstat(self._fh.fileno()).st_size < self.store.offset()
 
     def process_file(self, path: str) -> int:
         """Ingest every complete line after the stored position; returns lines read."""
@@ -559,7 +528,7 @@ class Bridge:
         # taken before the read with the offset after it would mistake an append
         # during the read for a truncation and re-read the whole file.
         if self._truncated():
-            log.info("input truncated; starting from 0")
+            log.warning("input is shorter than the stored offset; reading it from the start")
             self.store.set_position(self._file_id, 0)
         # Read what the open file holds. If the path has already moved on to a
         # new file, the open one is complete: drain it, then switch.
@@ -603,15 +572,13 @@ class Bridge:
             except Exception:
                 log.exception("bridge loop error reading input; continuing")
             try:
-                self.tick(cap=False)  # housekeeping runs even while the input can't be read
+                self.tick()  # housekeeping runs even while the input can't be read
             except Exception:
                 log.exception("bridge loop error in housekeeping; continuing")
             try:
                 if self.pace_clock() >= next_send:
                     counts = self.flush(stop)
                     if counts["paused"]:
-                        # Revenium isn't taking events: now the outbox cap applies.
-                        self.tick()
                         next_send = self.pace_clock() + max(backoff, counts.get("retry_after", 0.0))
                         backoff = min(backoff * 2, 300.0)
                     else:

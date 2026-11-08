@@ -14,8 +14,7 @@ import pytest
 import spans as S
 from conftest import RecordingSender, http_sender, run_lines
 from revenium_tool_events import Bridge, Config, Store
-from revenium_tool_events.cli import main as cli_main
-from revenium_tool_events.events import TOOL_EVENT_NAMESPACE, build_event, encode, transaction_id
+from revenium_tool_events.events import TOOL_EVENT_NAMESPACE, build_event, encode
 from revenium_tool_events.otlp import iter_spans
 from revenium_tool_events.sender import REJECTED, RETRY, SENT, SendResult
 
@@ -65,10 +64,6 @@ def test_a_per_call_tool_id_is_dead_lettered_not_sent(dynamic, tmp_path):
     assert [e["toolId"] for e in sender.events()] == ["lookup"]
     (dead,) = bridge.store.dead_letters()
     assert dead["reason"] == "dynamic_tool_id" and dead["status"] == 0 and dead["attempts"] == 0
-    # An operator who knows the id is stable can still send it.
-    assert bridge.store.requeue([dead["transactionId"]], 0)[0] == 1
-    bridge.flush()
-    assert dynamic in [e["toolId"] for e in sender.events()]
 
 
 # -- 3. agenticJobId only when it is valid ------------------------------------------------
@@ -209,26 +204,6 @@ def test_skip_tool_is_never_sent(tmp_path):
     bridge, sender = run_lines(lines, tmp_path, config=Config(skip_tools=frozenset({"lookup"})))
     assert [e["toolId"] for e in sender.events()] == ["fetch"]
     assert bridge.store.counts()["pending"] == 0
-
-
-def test_skip_tool_flag_reaches_the_bridge(tmp_path, capsys):
-    lines = [S.line(S.agent("a" * 16, ""), S.tool("b" * 16, "a" * 16, "lookup"), S.tool("c" * 16, "a" * 16, "fetch"))]
-    src = _src(tmp_path, lines)
-    assert cli_main(["once", "--input", str(src), "--state", str(tmp_path / "s.db"), "--dry-run",
-                     "--skip-tool", "lookup"]) == 0
-    printed = [json.loads(l) for l in capsys.readouterr().out.splitlines() if l.strip()]
-    assert [e["toolId"] for e in printed] == ["fetch"]
-
-
-def test_disable_switch_sends_nothing_and_touches_nothing(tmp_path, revenium, monkeypatch):
-    # For the day Revenium meters execute_tool spans itself.
-    monkeypatch.setenv("REVENIUM_METERING_API_KEY", "rev_mk_test_FAKEKEY")
-    monkeypatch.setenv("REVENIUM_METERING_BASE_URL", revenium.url)
-    monkeypatch.setenv("REVENIUM_TOOL_EVENTS_DISABLED", "true")
-    src = _src(tmp_path, [S.line(S.agent("a" * 16, ""), S.tool("b" * 16, "a" * 16, "lookup"))])
-    assert cli_main(["once", "--input", str(src), "--state", str(tmp_path / "s.db")]) == 0
-    assert revenium.requests == []
-    assert not (tmp_path / "s.db").exists()
 
 
 # -- 8. field parity with the SDKs -------------------------------------------------------

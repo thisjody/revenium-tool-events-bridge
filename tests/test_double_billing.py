@@ -9,7 +9,6 @@ billed, a second time.
 
 import json
 import logging
-import sqlite3
 from collections import Counter
 
 import pytest
@@ -17,7 +16,7 @@ import pytest
 import spans as S
 from conftest import FakeRevenium, RecordingSender, http_sender, run_lines
 from revenium_tool_events import Bridge, Config, Store
-from revenium_tool_events.sender import HALT, REJECTED, RETRY, SENT, SendResult
+from revenium_tool_events.sender import HALT, RETRY, SENT, SendResult
 
 DAY = 86400.0
 
@@ -130,42 +129,6 @@ def test_a_tool_name_with_spaces_is_not_cut_to_its_first_word(tmp_path, caplog):
 
 
 # -- the retry window ------------------------------------------------------------
-def test_requeue_keeps_the_retry_window(tmp_path, now, revenium_24h):
-    bridge, src = _bridge(tmp_path, LostAnswer(http_sender(revenium_24h)), now, Config(max_outbox=0))
-    bridge.process_file(src); bridge.flush()  # stored at t=1000; the bridge saw a timeout
-    bridge.tick()                             # outbox full: dead-lettered
-    now[0] += 3600
-    assert bridge.store.requeue(None, now[0]) == (1, [])  # an hour old: allowed
-    bridge.config.max_outbox = 100
-    now[0] = 1000.0 + DAY + 1800
-    bridge.tick(); bridge.flush()
-    assert revenium_24h.billed == [revenium_24h.billed[0]]
-    assert bridge.store.dead_letters()[0]["reason"] == "retry_window_expired"
-
-
-def test_a_second_dead_letter_keeps_the_requeue_refusal(tmp_path, now):
-    bridge, src = _bridge(tmp_path, Script([(RETRY, 0)]), now, Config(max_outbox=0))
-    bridge.process_file(src); bridge.flush(); bridge.tick()  # a timeout, then outbox_full
-    now[0] += 60
-    bridge.store.requeue(None, now[0]); bridge.tick()        # dead again before any new attempt
-    now[0] += 2 * DAY
-    n, refused = bridge.store.requeue(None, now[0])
-    assert n == 0 and len(refused) == 1
-
-
-def test_a_requeued_event_that_never_landed_gets_a_fresh_window(tmp_path, now):
-    sender = Script([(REJECTED, 400)])
-    bridge, src = _bridge(tmp_path, sender, now)
-    bridge.process_file(src); bridge.flush()  # a 400: nothing was stored
-    now[0] += 3 * DAY
-    assert bridge.store.requeue(None, now[0]) == (1, [])
-    sender.outcomes = [(RETRY, 503)]
-    bridge.flush()                            # a 503 now may have landed: the window starts here
-    now[0] += 60
-    bridge.tick(); bridge.flush()
-    assert len(sender.sends) == 3 and bridge.store.counts().get("sent") == 1
-
-
 def test_a_kill_after_the_post_is_covered_by_the_window(tmp_path, now, revenium_24h):
     inner = http_sender(revenium_24h)
 
@@ -187,10 +150,10 @@ def test_a_kill_after_the_post_is_covered_by_the_window(tmp_path, now, revenium_
     assert restarted.store.dead_letters()[0]["reason"] == "retry_window_expired"
 
 
-def test_once_mode_keeps_the_window(tmp_path, now, revenium_24h):
+def test_a_final_drain_keeps_the_window(tmp_path, now, revenium_24h):
     sender = LostAnswer(http_sender(revenium_24h))
     first, src = _bridge(tmp_path, sender, now)
-    first.process_file(src); first.drain(); first.flush()  # what `once` does
+    first.process_file(src); first.drain(); first.flush()  # a final drain
     first.store.close()
     now[0] += 2 * DAY
     second, _ = _bridge(tmp_path, sender, now)
@@ -205,21 +168,6 @@ def test_a_refused_key_does_not_start_the_window(tmp_path, now):
     now[0] += DAY + 3600                      # the key is fixed a day later
     bridge.tick(); bridge.flush()
     assert len(sender.sends) == 2 and bridge.store.counts().get("sent") == 1
-
-
-def test_a_refused_key_then_outbox_full_is_still_requeued_after_the_window(tmp_path, now):
-    """A 401 stores nothing. An event refused that way and then dropped from a full outbox
-    was never stored, so requeue sends it a day later without --force."""
-    sender = Script([(HALT, 401)])
-    bridge, src = _bridge(tmp_path, sender, now, Config(max_outbox=1), lines=(_line(1), _line(2)))
-    bridge.process_file(src); bridge.flush()  # the first event is refused; both stay queued
-    bridge.tick()                             # over the cap: the oldest, the refused one, is dead-lettered
-    (row,) = bridge.store.dead_letters()
-    assert row["reason"] == "outbox_full"
-    now[0] += 2 * DAY
-    assert bridge.store.requeue(None, now[0]) == (1, [])
-    bridge.flush()
-    assert len(sender.sends) == 3 and bridge.store.counts()["sent"] == 2
 
 
 # -- a long flush ----------------------------------------------------------------
@@ -258,81 +206,6 @@ def test_a_long_flush_does_not_send_past_the_window(tmp_path, now, revenium_24h)
     assert posted == ["slow"]
     assert sorted(Counter(revenium_24h.billed).values()) == [1]
     assert [r["reason"] for r in bridge.store.dead_letters()] == ["retry_window_expired"]
-
-
-# -- what may have landed ----------------------------------------------------------
-def test_a_crash_cut_attempt_then_outbox_full_keeps_the_requeue_refusal(tmp_path, now, revenium_24h):
-    inner = http_sender(revenium_24h)
-
-    class KilledAfterPost:
-        def send(self, tid, body):
-            inner.send(tid, body)
-            raise KeyboardInterrupt
-
-    bridge, src = _bridge(tmp_path, KilledAfterPost(), now)
-    bridge.process_file(src)
-    with pytest.raises(KeyboardInterrupt):
-        bridge.flush()
-    bridge.store.close()
-
-    now[0] += 60
-    restarted, _ = _bridge(tmp_path, http_sender(revenium_24h), now, Config(max_outbox=0))
-    restarted.process_file(src); restarted.tick()            # an outage backlog: outbox_full
-    (row,) = restarted.store.dead_letters()
-    assert row["reason"] == "outbox_full" and row["attempts"] == 1
-    now[0] += 3 * DAY
-    assert restarted.store.requeue(None, now[0]) == (0, [row["transactionId"]])
-    restarted.config.max_outbox = 100
-    restarted.flush()
-    assert len(revenium_24h.billed) == 1
-
-
-@pytest.mark.parametrize("status, code", [(409, "idempotency_key_in_progress"), (425, "")])
-def test_a_key_in_progress_or_too_early_keeps_the_requeue_refusal(tmp_path, now, revenium_24h, status, code):
-    inner = http_sender(revenium_24h)
-
-    class Answers:
-        n = 0
-
-        def send(self, tid, body):
-            self.n += 1
-            if self.n == 1:
-                inner.send(tid, body)
-                return SendResult(RETRY, 0)        # landed, the answer was lost
-            if self.n == 2:
-                return SendResult(RETRY, status, code)
-            return inner.send(tid, body)
-
-    bridge, src = _bridge(tmp_path, Answers(), now)
-    bridge.process_file(src); bridge.flush()
-    now[0] += 5
-    bridge.flush()
-    bridge.config.max_outbox = 0
-    bridge.tick()
-    (row,) = bridge.store.dead_letters()
-    assert (row["reason"], row["status"]) == ("outbox_full", status)
-    now[0] += 3 * DAY
-    assert bridge.store.requeue(None, now[0]) == (0, [row["transactionId"]])
-    bridge.config.max_outbox = 100
-    bridge.flush()
-    assert len(revenium_24h.billed) == 1
-
-
-def test_force_inside_the_window_keeps_the_window(tmp_path, now, revenium_24h):
-    """--force overrides the past-window refusal; it doesn't restart a window still running."""
-    bridge, src = _bridge(tmp_path, LostAnswer(http_sender(revenium_24h)), now, Config(max_outbox=0))
-    bridge.process_file(src); bridge.flush(); bridge.tick()  # stored at 1000, the bridge saw a timeout; outbox_full
-    tid = bridge.store.dead_letters()[0]["transactionId"]
-    now[0] += 3 * 3600                                       # a fresh window from here would run past Revenium's
-    assert bridge.store.requeue(None, now[0], force=True) == (1, [])   # --requeue-all --force
-    bridge.config.max_outbox = 100
-    revenium_24h.fail_keys[tid] = -1
-    bridge.flush()                                           # Revenium degraded: a 503
-    revenium_24h.fail_keys.clear()
-    now[0] = 1000.0 + DAY + 1800
-    bridge.tick(); bridge.flush()
-    assert len(revenium_24h.billed) == 1
-    assert bridge.store.dead_letters()[0]["reason"] == "retry_window_expired"
 
 
 # -- the retry window starts at the first POST that could reach Revenium, not at queueing ----
@@ -417,160 +290,3 @@ def test_a_crash_cut_first_post_dates_the_window_from_that_post(tmp_path, now, r
     assert restarted.store.counts().get("sent") == 1 and restarted.store.dead_letters() == []
     assert len(revenium_24h.billed) == 1
 
-
-def test_requeue_measures_the_window_from_the_first_post(tmp_path, now, revenium_24h):
-    """An event queued two days before its first POST, which then timed out and was dropped
-    from a full outbox, is still inside its window an hour later: requeue sends it."""
-    bridge, src = _bridge(tmp_path, None, now, Config(max_outbox=0))
-    bridge.process_file(src)                      # queued at t=1000
-    now[0] += 2 * DAY
-    bridge.sender = LostAnswer(http_sender(revenium_24h))
-    bridge.flush(); bridge.tick()                 # stored, the bridge saw a timeout; outbox_full
-    now[0] += 3600
-    assert bridge.store.requeue(None, now[0]) == (1, [])
-    bridge.config.max_outbox = 100
-    bridge.flush()
-    assert len(revenium_24h.billed) == 1 and bridge.store.counts().get("sent") == 1
-
-
-def test_requeue_still_refuses_23_hours_after_the_first_post(tmp_path, now, revenium_24h):
-    bridge, src = _bridge(tmp_path, None, now, Config(max_outbox=0))
-    bridge.process_file(src)
-    now[0] += 2 * DAY
-    first = now[0]
-    bridge.sender = LostAnswer(http_sender(revenium_24h))
-    bridge.flush(); bridge.tick()
-    now[0] = first + DAY + 600
-    n, refused = bridge.store.requeue(None, now[0])
-    assert (n, len(refused)) == (0, 1)
-
-
-# -- a state file from before the first-attempt time was recorded ------------------------
-def _old_state(db, rows, dead=()):
-    """A state file as eda87ab left it: outbox and dead_letter without a first-attempt column."""
-    con = sqlite3.connect(db)
-    con.executescript("""
-        CREATE TABLE outbox (transaction_id TEXT PRIMARY KEY, body TEXT NOT NULL,
-          state TEXT NOT NULL DEFAULT 'ready', attempts INTEGER NOT NULL DEFAULT 0, created REAL NOT NULL,
-          next_attempt REAL NOT NULL DEFAULT 0, last_status INTEGER NOT NULL DEFAULT 0,
-          last_code TEXT NOT NULL DEFAULT '');
-        CREATE TABLE dead_letter (
-          transaction_id TEXT PRIMARY KEY, body TEXT NOT NULL,
-          status INTEGER NOT NULL, code TEXT NOT NULL, reason TEXT NOT NULL,
-          attempts INTEGER NOT NULL, created REAL NOT NULL, dead_at REAL NOT NULL);
-    """)
-    con.executemany("INSERT INTO outbox VALUES (?,?,'ready',?,?,?,503,'')", rows)
-    con.executemany("INSERT INTO dead_letter VALUES (?,?,?,'',?,?,?,?)", dead)
-    con.commit(); con.close()
-
-
-def _body(tid):
-    return json.dumps({"transactionId": tid, "toolId": "x", "operation": "execute", "durationMs": 1,
-                       "success": True, "timestamp": "2025-11-01T12:00:00.000Z"})
-
-
-def test_an_old_attempted_row_keeps_the_window_from_when_it_was_queued(tmp_path, now):
-    """No first-attempt time recorded: the window falls back to `created`, never to 'never expires'."""
-    db = tmp_path / "s.db"
-    tid, fresh = "0" * 8 + "-0000-4000-8000-" + "0" * 12, "1" * 8 + "-1111-4111-8111-" + "1" * 12
-    _old_state(db, [(tid, _body(tid), 1, 1000.0, 1001.0),       # attempted, a 503
-                    (fresh, _body(fresh), 0, 1000.0, 0.0)])     # queued, never attempted
-    store = Store(str(db))
-    sender = Script([(RETRY, 503)])
-    bridge = Bridge(store, sender, Config(), clock=lambda: now[0])
-    now[0] = 1000.0 + DAY
-    bridge.tick(); bridge.flush()
-    (row,) = store.dead_letters()
-    assert row["transactionId"] == tid and row["reason"] == "retry_window_expired"
-    assert sender.sends == [fresh]                # never attempted: its window starts at this POST
-    now[0] += 60
-    bridge.flush()
-    assert sender.sends == [fresh, fresh] and store.counts().get("sent") == 1
-
-
-def test_an_old_dead_letter_row_keeps_the_requeue_refusal_from_when_it_was_queued(tmp_path, now):
-    db = tmp_path / "s.db"
-    tid = "2" * 8 + "-2222-4222-8222-" + "2" * 12
-    _old_state(db, [], dead=[(tid, _body(tid), 503, "retry_window_expired", 1, 1000.0, 1000.0 + DAY)])
-    store = Store(str(db))
-    assert store.requeue(None, 1000.0 + DAY + 60) == (0, [tid])
-    assert store.requeue(None, 1000.0 + 3600) == (1, [])   # inside the window from `created`: allowed
-
-
-# -- what requeue writes back to the outbox ------------------------------------------------
-# A wall-clock start: `now + started` and `now - started` only tell apart at real epoch values.
-EPOCH = 1_762_000_000.0
-
-
-def _outbox_row(store, tid):
-    return store.db.execute("SELECT created, next_attempt, first_attempt FROM outbox WHERE transaction_id=?",
-                            (tid,)).fetchone()
-
-
-def test_force_inside_the_window_keeps_the_first_attempt_on_a_real_clock(tmp_path, now, revenium_24h):
-    """--force on an event that may have landed, still inside its window, changes nothing: the
-    window still ends 23 hours after the ORIGINAL first POST, before Revenium forgets the key."""
-    now[0] = EPOCH
-    bridge, src = _bridge(tmp_path, LostAnswer(http_sender(revenium_24h)), now, Config(max_outbox=0))
-    bridge.process_file(src); bridge.flush(); bridge.tick()  # stored at EPOCH, the bridge saw a timeout; outbox_full
-    tid = bridge.store.dead_letters()[0]["transactionId"]
-    now[0] = EPOCH + 3 * 3600
-    assert bridge.store.requeue(None, now[0], force=True) == (1, [])
-    created, next_attempt, first_attempt = _outbox_row(bridge.store, tid)
-    assert (created, first_attempt) == (EPOCH, EPOCH) and next_attempt > 0
-    bridge.config.max_outbox = 100
-    revenium_24h.fail_keys[tid] = -1
-    bridge.flush()                                           # a 503: must not restart the window
-    revenium_24h.fail_keys.clear()
-    now[0] = EPOCH + 23 * 3600 + 60
-    bridge.tick(); bridge.flush()
-    assert revenium_24h.billed == [tid]
-    assert bridge.store.dead_letters()[0]["reason"] == "retry_window_expired"
-
-
-def test_requeue_of_an_old_attempted_row_keeps_its_window_from_when_it_was_queued(tmp_path, now):
-    """A dead-letter row from before first_attempt existed: requeue inside its window keeps `created`,
-    so the window stays anchored there and expires 23 hours after it was queued."""
-    db = tmp_path / "s.db"
-    tid = "3" * 8 + "-3333-4333-8333-" + "3" * 12
-    _old_state(db, [], dead=[(tid, _body(tid), 503, "outbox_full", 1, 1000.0, 1001.0)])
-    store = Store(str(db))
-    assert store.requeue(None, 1000.0 + 3600) == (1, [])
-    created, next_attempt, first_attempt = _outbox_row(store, tid)
-    assert (created, first_attempt) == (1000.0, 0) and next_attempt > 0
-    sender = Script([(RETRY, 503)] * 10)
-    bridge = Bridge(store, sender, Config(), clock=lambda: now[0])
-    now[0] = 1000.0 + 23 * 3600 + 60
-    bridge.tick(); bridge.flush()
-    assert sender.sends == []
-    assert store.dead_letters()[0]["reason"] == "retry_window_expired"
-
-
-def test_a_fresh_requeue_is_dated_from_the_requeue(tmp_path, now):
-    """An event that can't have been stored (a 400) starts over: `created` is the requeue time."""
-    bridge, src = _bridge(tmp_path, Script([(REJECTED, 400)]), now)
-    bridge.process_file(src); bridge.flush()
-    tid = bridge.store.dead_letters()[0]["transactionId"]
-    now[0] += 3 * DAY
-    assert bridge.store.requeue(None, now[0]) == (1, [])
-    assert _outbox_row(bridge.store, tid)[0] == now[0]
-
-
-def test_a_fresh_requeue_has_no_first_attempt_without_an_attempt(tmp_path, now, revenium_24h):
-    """first_attempt is 0 whenever next_attempt is, for every kind of fresh requeue: one that was
-    never stored, and one forced past its window."""
-    bridge, src = _bridge(tmp_path, Script([(REJECTED, 400)]), now)
-    bridge.process_file(src); bridge.flush()                 # attempted at 1000, then refused
-    rejected = bridge.store.dead_letters()[0]["transactionId"]
-    now[0] += 3 * DAY
-    assert bridge.store.requeue(None, now[0]) == (1, [])
-    assert _outbox_row(bridge.store, rejected)[1:] == (0, 0)
-
-    other = tmp_path / "forced"; other.mkdir()
-    now[0] = 1000.0
-    forced, src = _bridge(other, LostAnswer(http_sender(revenium_24h)), now, Config(max_outbox=0))
-    forced.process_file(src); forced.flush(); forced.tick()  # may have landed; outbox_full
-    tid = forced.store.dead_letters()[0]["transactionId"]
-    now[0] += 2 * DAY
-    assert forced.store.requeue(None, now[0], force=True) == (1, [])   # past its window: the operator's call
-    assert _outbox_row(forced.store, tid) == (now[0], 0, 0)

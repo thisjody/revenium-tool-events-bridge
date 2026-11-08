@@ -12,11 +12,8 @@ import ipaddress
 import json
 import logging
 import re
-import socket
 import ssl
-import urllib.error
 import urllib.parse
-import urllib.request
 from dataclasses import dataclass
 from typing import Optional
 
@@ -134,41 +131,22 @@ def classify(status: int, code: str) -> str:
     return REJECTED
 
 
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    """Never follow a redirect: it would carry x-api-key to another address."""
-
-    def redirect_request(self, *args, **kwargs):
-        return None
-
-
 class HttpSender:
-    """POSTs over one kept-alive connection.
+    """POSTs over one kept-alive connection, straight to the endpoint (no proxy support).
 
-    A new connection per POST measured badly live: ``api.revenium.ai``
-    resolves to several addresses, and when one of them stops accepting
-    connects, every POST that picked it waited the whole timeout before the
-    next address was tried (3% of POSTs, 61% of send time). So the connection
-    is reused, a connect gives up on an address after ``connect_timeout``,
-    and ``timeout`` bounds each read once connected.
-
-    When an HTTP(S) proxy is configured in the environment the old
-    per-POST urllib path is used, so a proxy keeps working.
+    ``timeout`` bounds each connect and each read. http.client never follows a
+    redirect, so x-api-key goes only to the configured address.
     """
 
-    def __init__(self, api_key: str, url: str, timeout: float = 10.0, connect_timeout: float = 3.0) -> None:
+    def __init__(self, api_key: str, url: str, timeout: float = 10.0) -> None:
         self._api_key = api_key
         self.url = url
         self.timeout = timeout
-        self.connect_timeout = min(connect_timeout, timeout)
-        self._opener = urllib.request.build_opener(_NoRedirect())
         parts = urllib.parse.urlsplit(url)
         self._scheme = parts.scheme
         self._host = parts.hostname or ""
         self._port = parts.port
         self._path = (parts.path or "/") + ("?" + parts.query if parts.query else "")
-        proxies = urllib.request.getproxies()
-        self._use_urllib = (self._scheme not in ("http", "https") or
-                            (self._scheme in proxies and not urllib.request.proxy_bypass(self._host)))
         self._conn: Optional[http.client.HTTPConnection] = None
 
     def __repr__(self) -> str:  # never show the key
@@ -191,24 +169,15 @@ class HttpSender:
                 pass
             self._conn = None
 
-    def _connect(self, address, timeout, source_address=None):
-        # http.client passes the read timeout here; connect with the shorter one per address.
-        sock = socket.create_connection(address, self.connect_timeout, source_address)
-        sock.settimeout(self.timeout)
-        return sock
-
     def _new_conn(self) -> http.client.HTTPConnection:
         if self._scheme == "https":
             conn = http.client.HTTPSConnection(self._host, self._port, timeout=self.timeout,
                                                context=ssl._create_default_https_context())  # as urllib does
         else:
             conn = http.client.HTTPConnection(self._host, self._port, timeout=self.timeout)
-        conn._create_connection = self._connect
         return conn
 
     def send(self, transaction_id: str, body: str) -> SendResult:
-        if self._use_urllib:
-            return self._send_urllib(transaction_id, body)
         data = body.encode("utf-8")
         for attempt in (0, 1):
             reused = self._conn is not None
@@ -247,19 +216,3 @@ class HttpSender:
             code = _error_code(raw[:4096])
             return SendResult(classify(status, code), status, code, _retry_after(resp.headers))
         return SendResult(RETRY)  # not reached
-
-    def _send_urllib(self, transaction_id: str, body: str) -> SendResult:
-        req = urllib.request.Request(self.url, data=body.encode("utf-8"), method="POST",
-                                     headers=self._headers(transaction_id))
-        try:
-            with self._opener.open(req, timeout=self.timeout) as resp:
-                return SendResult(classify(resp.status, ""), resp.status)
-        except urllib.error.HTTPError as e:
-            try:
-                code = _error_code(e.read(4096))
-            except Exception:
-                code = ""
-            return SendResult(classify(e.code, code), e.code, code, _retry_after(e.headers))
-        except Exception as e:  # network, TLS, timeout: fail open
-            log.warning("tool event %s: send failed (%s)", transaction_id, type(e).__name__)
-            return SendResult(RETRY)

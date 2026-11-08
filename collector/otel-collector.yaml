@@ -1,28 +1,23 @@
-# OpenTelemetry Collector recipe: GenAI traces -> Revenium (LLM spans over OTLP)
-# and -> the tool-events bridge (execute_tool spans, via a local file).
+# OpenTelemetry Collector recipe: GenAI traces -> a local file that
+# `revenium-tool-events tail` reads, so tool runs are metered as tool events,
+# attributed to their invoking agent. Keep sending model spans to Revenium
+# however you already do; this recipe doesn't.
 #
 # Needs otelcol-contrib (transform, filter and file components). Tested with
-# v0.139.0. Set REVENIUM_METERING_API_KEY in the collector's environment.
+# v0.139.0.
 #
-# What it does, on every span before it leaves the collector:
+# What it does, on every span before it is written:
 #   * keeps only an allow-list of attributes, each named: the GenAI
-#     identifiers, model, provider, token counts, finish reasons, temperature
-#     and HTTP status Revenium reads, the revenium.* attribution fields its
-#     OTLP ingest documents, and error.type. Everything else is removed, so
-#     prompts, completions, tool arguments and results, ADK's
-#     gcp.vertex.agent.* payloads, and any other framework's content
-#     attributes never leave the collector. Resources keep service.name,
-#     .namespace, .version and .instance.id, deployment.environment,
-#     cloud.region, telemetry.sdk.*, host.name, the GenAI provider and the
-#     same revenium.* fields;
-#   * never keeps anything credential-shaped: revenium.api_key and
-#     revenium.subscriber.credential.* are not on the list;
+#     identifiers, the revenium.* attribution fields and error.type, among
+#     others. Everything else is removed, so prompts, completions, tool
+#     arguments and results, ADK's gcp.vertex.agent.* payloads, and any other
+#     framework's content attributes never reach the file. Nothing
+#     credential-shaped is on the list (revenium.api_key,
+#     revenium.subscriber.credential.*);
 #   * deletes every instrumentation scope attribute and clears trace_state;
 #   * keeps "exception" span events and, on them, only exception.type (a
 #     class name); every other span event goes (gen_ai.*.message events carry
-#     content), and the span status message is blanked;
-#   * maps gen_ai.agent.name to revenium.agent.name (Revenium's agent field)
-#     where a span carries it and doesn't already name a Revenium agent.
+#     content), and the span status message is blanked.
 # The strip processor runs with error_mode: propagate, so a statement that
 # fails drops the batch rather than letting it through unstripped.
 #
@@ -30,11 +25,8 @@
 # has no context for links, so their attributes and trace_state pass through
 # as the producer wrote them. The bridge never reads either.
 #
-# Both pipelines send every span. Revenium's OTLP ingest meters the model
-# spans and skips execute_tool, invoke_agent and create_agent by design; the
-# second pipeline writes the same stripped spans to a file that
-# `revenium-tool-events tail` reads, so tool runs are metered as tool events,
-# attributed to their invoking agent.
+# The file exporter rotates by renaming, the only rotation the bridge supports
+# (not copytruncate).
 
 receivers:
   otlp:
@@ -63,13 +55,6 @@ processors:
         statements:
           - keep_keys(spanevent.attributes, ["exception.type"])
 
-  transform/agent_name:
-    error_mode: ignore
-    trace_statements:
-      - context: span
-        statements:
-          - set(attributes["revenium.agent.name"], attributes["gen_ai.agent.name"]) where attributes["gen_ai.agent.name"] != nil and attributes["revenium.agent.name"] == nil
-
   # Span events other than "exception" go: they carry message content.
   # Exception events stay, stripped above to exception.type alone.
   filter/drop_span_events:
@@ -78,15 +63,7 @@ processors:
       spanevent:
         - 'name != "exception"'
 
-  batch: {}
-
 exporters:
-  otlphttp/revenium:
-    endpoint: https://api.revenium.ai/meter/v2/otlp
-    headers:
-      x-api-key: ${env:REVENIUM_METERING_API_KEY}
-    compression: gzip
-
   # The bridge reads this. Keep it on local disk the bridge can reach.
   file/tool_bridge:
     path: /var/lib/otel/genai-traces.jsonl
@@ -97,11 +74,7 @@ exporters:
 
 service:
   pipelines:
-    traces/revenium:
-      receivers: [otlp]
-      processors: [transform/strip_content, transform/agent_name, filter/drop_span_events, batch]
-      exporters: [otlphttp/revenium]
     traces/tool_bridge:
       receivers: [otlp]
-      processors: [transform/strip_content, transform/agent_name, filter/drop_span_events]
+      processors: [transform/strip_content, filter/drop_span_events]
       exporters: [file/tool_bridge]

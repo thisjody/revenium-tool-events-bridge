@@ -160,21 +160,6 @@ def test_a_kept_alive_connection_the_server_closed_is_resent_at_once():
     assert OneShot.posts == 2
 
 
-def test_once_still_sends_everything_across_slices(tmp_path):
-    """`once` must drain the whole outbox even though one flush now hands back after its budget."""
-    from revenium_tool_events.cli import flush_all
-
-    src = tmp_path / "in.jsonl"
-    src.write_bytes(_lines(30, "lookup", 0))
-    sender = RecordingSender()
-    bridge = Bridge(Store(str(tmp_path / "s.db")), sender, Config(flush_seconds=0, max_rps=0),
-                    sleep=lambda s: None)
-    bridge.process_file(str(src))
-    bridge.drain()
-    counts = flush_all(bridge)
-    assert len(sender.sends) == 30 and counts["sent"] == 30 and counts["more"] == 0
-
-
 def _slow_failing(tmp_path, n, seconds_per_post):
     """A backlog against an outage where each POST takes `seconds_per_post` to fail."""
     from revenium_tool_events.sender import RETRY
@@ -201,7 +186,7 @@ def test_slow_failures_still_add_up_to_the_outage_pause(tmp_path):
     """Found in review: each slice reset the failure streak, so with 10 s timeouts (one POST per
     5 s slice) the bridge never paused, attempted the whole backlog, and `once` kept going for
     23 hours until every event was dead-lettered as retry_window_expired."""
-    from revenium_tool_events.cli import flush_all
+    from conftest import flush_all
 
     bridge, posts, t = _slow_failing(tmp_path, 50, 10.0)
     t0 = t[0]
@@ -335,39 +320,6 @@ def test_sending_continues_while_the_input_cannot_be_read(tmp_path):
     assert len(sender.sends) == 3
 
 
-def test_an_interim_1xx_counts_as_may_have_landed_on_requeue(tmp_path):
-    """A 1xx means the POST reached Revenium with no final answer read. Dead-lettered later
-    (outbox full) and requeued past the window, it must be refused without --force."""
-    store = Store(str(tmp_path / "s.db"))
-    store.enqueue("t1", "{}", 1000.0)
-    store.mark_attempted("t1", 1000.0)
-    store.schedule_retry("t1", 1001.0, 103, "")
-    store.trim_outbox(0, 1002.0)
-    result = store.requeue(None, 1000.0 + 30 * 3600)
-    assert "t1" in str(result) and store.counts()["dead_letter"] == 1, result
-
-
-def test_once_exits_1_and_says_so_while_events_wait_to_retry(tmp_path, monkeypatch, revenium):
-    from revenium_tool_events.cli import main as cli_main
-
-    monkeypatch.setenv("REVENIUM_METERING_API_KEY", "rev_mk_test_FAKEKEY")
-    monkeypatch.setenv("REVENIUM_METERING_BASE_URL", revenium.url)
-    monkeypatch.delenv("REVENIUM_TOOL_EVENTS_DISABLED", raising=False)
-    src = tmp_path / "in.jsonl"
-    src.write_bytes(_lines(2, "lookup", 0))
-    revenium.fail_next = 1  # one 503: that event waits to retry when once finishes
-    rc = cli_main(["once", "--input", str(src), "--state", str(tmp_path / "s.db")])
-    assert rc == 1
-
-
-def test_tail_refuses_dry_run(tmp_path):
-    from revenium_tool_events.cli import main as cli_main
-
-    src = tmp_path / "in.jsonl"
-    src.write_bytes(b"")
-    assert cli_main(["tail", "--input", str(src), "--state", str(tmp_path / "s.db"), "--dry-run"]) == 2
-
-
 # -- found by the blind review of the fixes above -------------------------------
 
 
@@ -390,25 +342,6 @@ def test_housekeeping_runs_while_the_input_cannot_be_read(tmp_path):
     assert len(sender.sends) == 1  # released after max_wait and sent, unattributed
 
 
-def test_once_caps_the_outbox_visibly_and_exits_1(tmp_path, monkeypatch, revenium, capsys):
-    """Found in review: skipping the cap after a paused once let a cron-driven once grow without
-    bound during a long outage. The cap applies as in tail, and once says so: outbox_full in its
-    counts, exit 1, the events requeueable."""
-    import json as _json
-
-    from revenium_tool_events.cli import main as cli_main
-
-    monkeypatch.setenv("REVENIUM_METERING_API_KEY", "rev_mk_test_FAKEKEY")
-    monkeypatch.setenv("REVENIUM_METERING_BASE_URL", revenium.url)
-    monkeypatch.delenv("REVENIUM_TOOL_EVENTS_DISABLED", raising=False)
-    src = tmp_path / "in.jsonl"
-    src.write_bytes(_lines(503, "lookup", 0))
-    revenium.fail_next = 100  # an outage: the pass pauses after 5 failures
-    rc = cli_main(["once", "--input", str(src), "--state", str(tmp_path / "s.db"), "--max-outbox", "500"])
-    out = _json.loads(capsys.readouterr().out.strip().splitlines()[-1])
-    assert rc == 1 and out["outbox_full"] == 3 and out["unsent"] == 500
-
-
 def test_a_transaction_left_open_is_rolled_back_before_sending(tmp_path):
     """Found in review: with reading and sending in separate try blocks, a write that failed
     inside an open transaction let later POSTs run while their sent marks stayed uncommitted,
@@ -429,45 +362,3 @@ def test_a_transaction_left_open_is_rolled_back_before_sending(tmp_path):
     sent = other.execute("SELECT COUNT(*) FROM outbox WHERE state='sent'").fetchone()[0]
     assert sent == 3, sent
 
-
-def test_tail_does_not_cap_a_large_backlog_while_revenium_is_healthy(tmp_path):
-    """Found in review: tail capped the outbox before sending, so a backlog over max_outbox
-    read in one poll was dead-lettered while Revenium answered 2xx."""
-    src = tmp_path / "in.jsonl"
-    src.write_bytes(_lines(8, "lookup", 0))
-    sender = RecordingSender()
-    bridge = Bridge(Store(str(tmp_path / "s.db")), sender, Config(max_rps=0, max_outbox=3, max_wait_seconds=0),
-                    sleep=lambda s: None)
-    calls = []
-    bridge.run(str(src), poll_seconds=0, stop=lambda: calls.append(1) or len(sender.sends) >= 8 or len(calls) > 500)
-    assert len(sender.sends) == 8 and bridge.store.counts()["dead_letter"] == 0
-
-
-def test_tail_caps_the_outbox_once_revenium_stops_taking_events(tmp_path):
-    from revenium_tool_events.sender import RETRY
-
-    src = tmp_path / "in.jsonl"
-    src.write_bytes(_lines(8, "lookup", 0))
-
-    class Down:
-        def send(self, tid, body):
-            return SendResult(RETRY, 503)
-
-    bridge = Bridge(Store(str(tmp_path / "s.db")), Down(), Config(max_rps=0, max_outbox=3, max_wait_seconds=0),
-                    sleep=lambda s: None)
-    calls = []
-    bridge.run(str(src), poll_seconds=0, stop=lambda: calls.append(1) or len(calls) > 50)
-    assert bridge.store.counts()["dead_letter"] == 5
-
-
-def test_the_hard_ceiling_bounds_the_outbox_while_sending_is_degraded(tmp_path):
-    """Found in review: with every other POST failing, a pass never pauses, so the cap never
-    applied and the outbox grew without bound. Uncapped passes still trim at 10x max_outbox."""
-    from revenium_tool_events.bridge import HARD_CEILING_FACTOR
-
-    store = Store(str(tmp_path / "s.db"))
-    for i in range(60):
-        store.enqueue(f"00000000-0000-5000-8000-{i:012d}", "{}", 1000.0 + i)
-    bridge = Bridge(store, RecordingSender(), Config(max_outbox=5), clock=lambda: 2000.0)
-    assert bridge.tick(cap=False) == 60 - 5 * HARD_CEILING_FACTOR
-    assert bridge.tick(cap=True) == 5 * HARD_CEILING_FACTOR - 5

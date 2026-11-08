@@ -206,16 +206,6 @@ def _kept(context):
     return re.compile(m.group(1).replace("\\\\", "\\"))
 
 
-# What Revenium's OTLP ingest reads (docs.revenium.io/integrations/otlp-integration).
-FUNCTIONAL = [
-    "revenium.organization.name", "revenium.product.name", "revenium.subscription.id",
-    "revenium.subscriber.id", "revenium.subscriber.email", "revenium.system.fingerprint",
-    "revenium.agent.name", "revenium.task.type", "revenium.trace.type", "revenium.trace.name",
-    "revenium.transaction.name", "revenium.squad.id", "revenium.squad.name", "revenium.squad.role",
-    "revenium.job.id", "revenium.job.name", "revenium.job.type", "revenium.job.version",
-    "revenium.operation.subtype", "revenium.retry.number", "revenium.request.stream",
-    "revenium.middleware.source",
-]
 CREDENTIAL_SHAPED = [
     "revenium.api_key", "revenium.apiKey", "revenium.api.key", "revenium.subscriber.credential.value",
     "revenium.subscriber.credential.name", "revenium.token", "revenium.secret", "revenium.prompt",
@@ -224,25 +214,20 @@ CREDENTIAL_SHAPED = [
 
 
 @pytest.mark.parametrize("context", ["resource", "span"])
-def test_the_recipe_keeps_what_revenium_reads_and_no_credentials(context):
+def test_the_recipe_keeps_what_the_bridge_reads_and_no_credentials(context):
+    from revenium_tool_events.otlp import _KEEP
+
     kept = _kept(context)
-    assert [k for k in FUNCTIONAL if not kept.fullmatch(k)] == []
+    wanted = _KEEP if context == "span" else {k for k in _KEEP if k.startswith("revenium.")}
+    assert sorted(k for k in wanted if not kept.fullmatch(k)) == []
     assert [k for k in CREDENTIAL_SHAPED if kept.fullmatch(k)] == []
 
 
-def test_the_recipe_keeps_the_genai_attributes_revenium_meters():
+def test_the_recipe_drops_content():
     kept = _kept("span")
-    for key in ("gen_ai.usage.input_tokens", "gen_ai.usage.output_tokens", "gen_ai.usage.cache_read_input_tokens",
-                "gen_ai.usage.cache_creation_tokens", "gen_ai.usage.cache_read.input_tokens",
-                "gen_ai.usage.cache_creation.input_tokens", "gen_ai.response.model", "gen_ai.request.model",
-                "gen_ai.provider.name", "gen_ai.system", "gen_ai.operation.name", "gen_ai.response.finish_reasons",
-                "gen_ai.request.temperature", "gen_ai.response.id", "http.response.status_code", "error.type",
-                "gen_ai.tool.name", "gen_ai.tool.call.id", "gen_ai.agent.name"):
-        assert kept.fullmatch(key), key
     for key in ("gen_ai.tool.call.arguments", "gen_ai.tool.call.result", "gen_ai.input.messages",
                 "gen_ai.usage.notes", "gcp.vertex.agent.llm_request", "gen_ai.conversation.id", "server.address"):
         assert not kept.fullmatch(key), key
-    assert _kept("resource").fullmatch("cloud.region")
 
 
 def test_the_recipe_strips_scope_attributes_and_trace_state():

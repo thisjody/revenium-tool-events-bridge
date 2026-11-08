@@ -171,3 +171,21 @@ def run_lines(lines: List[bytes], tmp_path: Path, sender=None, db: str = "state.
 
 def http_sender(fake: FakeRevenium) -> HttpSender:
     return HttpSender("rev_mk_test_FAKEKEY", fake.url, timeout=5)
+
+
+def flush_all(bridge, stop=lambda: False) -> dict:
+    """Flush slice after slice until nothing is due, Revenium asks to back off, or a stop.
+
+    A deterministic drain for tests: one flush hands back after Config.flush_seconds.
+    """
+    total = None
+    while True:
+        counts = bridge.flush(stop)
+        if total is None:
+            total = dict(counts)
+        else:
+            for k, v in counts.items():
+                total[k] = max(total[k], v) if k in ("retry_after", "paused") else total[k] + v
+        total["more"] = counts["more"]
+        if not counts["more"] or counts["paused"] or stop():
+            return total

@@ -1,6 +1,6 @@
 """Model-based property test: every tool span is billed exactly once.
 
-A Hypothesis state machine drives the real Bridge, Store and CLI against an
+A Hypothesis state machine drives the real Bridge, Store and CLI `status` against an
 in-process Revenium model and checks, after every step and again once the
 bridge has settled, that:
 
@@ -16,23 +16,18 @@ bridge has settled, that:
 
 The operations are random: appending complete or partial lines of real ADK and
 Strands spans (fresh trace/span ids per instance, tool spans before their agent
-spans, duplicates), rotating or truncating the file, `tail` ticks and `once`
-runs, crashes (before the POST, after the POST landed, before or after any
-SQLite statement), injected Revenium answers (timeouts that did or didn't land,
-5xx, 429 with Retry-After, 4xx, 409s, endpoint refusals), small clock steps,
-jumps past 24 hours, backward steps of the host clock, dead-letter requeues
-(with and without --force), `status`, and the off switch.
+spans, duplicates), rotating the file (rename rotation, the only kind supported),
+`tail` ticks, runs that end with a final drain, crashes (before the POST, after
+the POST landed, before or after any SQLite statement), injected Revenium
+answers (timeouts that did or didn't land, 5xx, 429 with Retry-After, 4xx, 409s,
+endpoint refusals), small clock steps, jumps past 24 hours, backward steps of
+the host clock, and `status`.
 
 Documented exceptions encoded as allowed (README):
-  * `dead-letter --requeue --force` of an event that was POSTed before may bill
-    it again;
   * lines written to a file after the bridge's last read are missed when the
-    file is replaced while the bridge is stopped (crashed, between `once` runs,
-    or before its first read);
-  * lines destroyed by a truncation before the bridge read them are gone;
-  * a span skipped with --skip-tool is never sent;
-  * the off switch sends nothing (the harness doesn't model Revenium metering
-    the same spans itself, so turning the bridge back on can't double-count).
+    file is replaced while the bridge is stopped (crashed, between runs, or
+    before its first read);
+  * a span skipped with --skip-tool is never sent.
 
 Profiles: HYPOTHESIS_PROFILE=ci (default, a few seconds) or long
 (RTEB_PROP_EXAMPLES, default 2000, and RTEB_PROP_STEPS, default 60).
@@ -49,7 +44,6 @@ import re
 import shutil
 import sqlite3
 import tempfile
-import types
 import uuid
 from collections import Counter
 from dataclasses import dataclass, field
@@ -253,7 +247,6 @@ class File:
     fid: str
     lines: List[Line] = field(default_factory=list)
     size: int = 0
-    trunc_pending: Optional[int] = None  # stored offset at an in-place truncation the bridge hasn't seen yet
 
 
 def _line_bytes(spans) -> bytes:
@@ -288,7 +281,6 @@ class BilledOnce(RuleBasedStateMachine):
         self.expected: Dict[str, Expected] = {}
         self.complete_keys: Set[str] = set()
         self.first_emit: Dict[str, float] = {}
-        self.allowance = Counter()
         self.violations: List[str] = []
         self.seen_rows: Dict[str, str] = {}
         self.traces = 0
@@ -318,12 +310,11 @@ class BilledOnce(RuleBasedStateMachine):
 
     @initialize(
         max_wait=st.sampled_from([0.0, 30.0, 900.0]),
-        max_outbox=st.sampled_from([2, 4, 100_000]),
         outage=st.integers(1, 5), pause=st.integers(1, 5),
         batch=st.sampled_from([1, 3, 500]),
         skip=st.sampled_from([(), (), ("get_time",), ("charge_card", "web_lookup")]))
-    def configure(self, max_wait, max_outbox, outage, pause, batch, skip):
-        self.config = Config(max_wait_seconds=max_wait, max_outbox=max_outbox, outage_after_failures=outage,
+    def configure(self, max_wait, outage, pause, batch, skip):
+        self.config = Config(max_wait_seconds=max_wait, outage_after_failures=outage,
                              pause_after_rejections=pause, flush_batch=batch, max_rps=0,
                              skip_tools=frozenset(skip))
 
@@ -460,7 +451,7 @@ class BilledOnce(RuleBasedStateMachine):
         self._write(data)
         line.complete = True
 
-    # -- rotation and truncation
+    # -- rotation
     @precondition(lambda self: not (self.live is not None and getattr(self.live, "_fh", None) is not None
                                     and self.rotated_since_tick))
     @rule()
@@ -471,22 +462,6 @@ class BilledOnce(RuleBasedStateMachine):
         open(self.path, "wb").close()
         self.files.append(File(self._fid()))
         self.rotated_since_tick = True
-
-    @rule()
-    def truncate(self):
-        cur = self.files[-1]
-        fid, off = self._position()
-        read_upto = off if (fid == cur.fid and cur.trunc_pending is None) else 0
-        if self.partial is not None:
-            self.partial = None
-        for line in cur.lines:
-            if line.end > read_upto and line.excused is None:
-                line.excused = "destroyed by a truncation before it was read"
-        with open(self.path, "r+b") as f:
-            f.truncate(0)
-        cur.lines, cur.size = [], 0
-        if fid == cur.fid and off > 0:
-            cur.trunc_pending = off  # cleared once a bridge op on this file completes
 
     def _before_read(self, bridge_has_handle: bool) -> None:
         """Mark lines the README says a bridge in this position may miss."""
@@ -500,10 +475,8 @@ class BilledOnce(RuleBasedStateMachine):
             for i, f in enumerate(self.files[:-1]):
                 if i < start:
                     continue
-                # After a truncation the bridge hasn't seen, none of the new content was read.
-                read_upto = 0 if f.trunc_pending is not None else off
                 for line in f.lines:
-                    if line.excused is None and (i > start or line.end > read_upto):
+                    if line.excused is None and (i > start or line.end > off):
                         line.excused = "file replaced while the bridge was stopped"
 
     # -- running the bridge
@@ -515,7 +488,6 @@ class BilledOnce(RuleBasedStateMachine):
         """Run ``ops`` on ``bridge`` with ``crash`` armed; True if it crashed."""
         STATS["bridge_ops"] += 1
         self._before_read(getattr(bridge, "_fh", None) is not None)
-        fid_before = self._position()[0]
         real = bridge.store.db
         if isinstance(crash, tuple):
             bridge.store.db = CrashingDB(real, crash[1], crash[0] == "sql_after")
@@ -532,9 +504,6 @@ class BilledOnce(RuleBasedStateMachine):
         finally:
             self.rev.crash = None
             bridge.store.db = real
-        for f in self.files:  # the bridge has now looked at the stored file
-            if f.fid == fid_before:
-                f.trunc_pending = None
         return False
 
     def _tail_ops(self, b: Bridge) -> None:
@@ -579,9 +548,10 @@ class BilledOnce(RuleBasedStateMachine):
         self.live = None
 
     @precondition(lambda self: self.live is None)
-    @rule(crash=st.sampled_from(CRASHES), dry_run=st.booleans())
-    def once(self, crash, dry_run):
-        b = self._new_bridge(None if dry_run else self.rev)
+    @rule(crash=st.sampled_from(CRASHES))
+    def run_and_drain(self, crash):
+        """Read, release every waiting tool span at once (the bridge's internal drain), send, stop."""
+        b = self._new_bridge(self.rev)
 
         def ops(b):
             b.process_file(self.path)
@@ -612,35 +582,11 @@ class BilledOnce(RuleBasedStateMachine):
         self.skew = max(self.skew - seconds, -3600.0)
 
     # -- the CLI
-    def _cli(self, argv, env=None):
+    def _cli(self, argv):
         out, err = io.StringIO(), io.StringIO()
-        saved_time, saved_env = cli.time, dict(os.environ)
-        cli.time = types.SimpleNamespace(time=self.host)
-        os.environ.update(env or {})
-        try:
-            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-                rc = cli.main(argv)
-        finally:
-            cli.time = saved_time
-            os.environ.clear()
-            os.environ.update(saved_env)
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = cli.main(argv)
         return rc, out.getvalue()
-
-    @rule(which=st.sampled_from(["all", "some"]), pick=st.integers(0, 10**6), force=st.booleans())
-    def requeue(self, which, pick, force):
-        dead = [r[0] for r in self._q("SELECT transaction_id FROM dead_letter ORDER BY transaction_id")]
-        if not dead:
-            return
-        ids = dead if which == "all" else [dead[pick % len(dead)]]
-        if force:
-            for tid in ids:
-                if self.rev.posts[tid]:
-                    self.allowance[tid] += 1  # README: --force may bill an event that may have landed twice
-        argv = ["dead-letter", "--state", self.state] + (
-            ["--requeue-all"] if which == "all" else ["--requeue", *ids]) + (["--force"] if force else [])
-        rc, out = self._cli(argv)
-        assert rc == 0, out
-        json.loads(out.strip().splitlines()[-1])
 
     @rule()
     def status(self):
@@ -648,18 +594,9 @@ class BilledOnce(RuleBasedStateMachine):
             return
         rc, out = self._cli(["status", "--state", self.state])
         assert rc == 0
-        counts = json.loads(out)
+        counts, *rows = [json.loads(l) for l in out.splitlines()]
         assert counts["dead_letter"] == len(self._q("SELECT 1 FROM dead_letter"))
-
-    @rule()
-    def off_switch(self):
-        before = (self._q("SELECT * FROM outbox ORDER BY transaction_id"), self._position(),
-                  sum(self.rev.posts.values()))
-        rc, _ = self._cli(["once", "--input", self.path, "--state", self.state],
-                          env={"REVENIUM_TOOL_EVENTS_DISABLED": "true", "REVENIUM_METERING_API_KEY": "rev_mk_FAKE"})
-        assert rc == 0
-        assert before == (self._q("SELECT * FROM outbox ORDER BY transaction_id"), self._position(),
-                          sum(self.rev.posts.values())), "the off switch changed state or sent"
+        assert len(rows) == min(counts["dead_letter"], 100)
 
     # -- invariants after every step
     @invariant()
@@ -669,8 +606,7 @@ class BilledOnce(RuleBasedStateMachine):
     @invariant()
     def billed_at_most_once(self):
         for tid, n in Counter(self.rev.billed).items():
-            assert n <= 1 + self.allowance[tid], (
-                f"{tid} ({self.expected[tid].toolId}) billed {n} times; allowance {self.allowance[tid]}")
+            assert n <= 1, f"{tid} ({self.expected[tid].toolId}) billed {n} times"
 
     @invariant()
     def no_row_lost(self):

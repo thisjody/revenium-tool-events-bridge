@@ -174,59 +174,22 @@ def test_transient_failures_past_the_retry_window_are_dead_lettered(tmp_path):
     assert len(sender.sends) == 1
 
 
-def test_outbox_overflow_is_dead_lettered_not_silently_dropped(tmp_path):
-    now = [1000.0]
-    bridge = _bridge(tmp_path, _tool_lines(["a", "b", "c"]), None, now, Config(max_outbox=1))
-    bridge.tick()
-    rows = bridge.store.dead_letters()
-    assert sorted(r["transactionId"] for r in rows) == sorted([_tid(0), _tid(1)])
-    assert {r["reason"] for r in rows} == {"outbox_full"}
-
-
-def test_requeue_sends_a_dead_lettered_event_again_under_the_same_key(tmp_path, revenium):
-    key = _tid(0)
-    revenium.reject_keys[key] = 422
-    now = [1000.0]
-    bridge = _bridge(tmp_path, _tool_lines(["fixed_later"]), http_sender(revenium), now)
-    bridge.flush()
-    assert bridge.store.counts()["dead_letter"] == 1 and not revenium.stored
-    del revenium.reject_keys[key]  # e.g. the tool got registered
-    assert bridge.store.requeue([key], now[0]) == (1, [])
-    bridge.flush()
-    assert list(revenium.stored) == [key]
-    assert bridge.store.counts()["dead_letter"] == 0
-
-
 # -- the CLI shows them ------------------------------------------------------------------
-def test_dead_lettered_events_are_visible_through_the_cli(tmp_path, revenium, monkeypatch, capsys):
-    """FAILS ON 0.1.0: the CLI had only tail and once."""
-    lines = _tool_lines(["rejected_tool", "ok_tool"])
-    src = tmp_path / "in.jsonl"
-    src.write_bytes(b"".join(lines))
-    state = str(tmp_path / "state.db")
+def test_dead_lettered_events_are_visible_through_status(tmp_path, revenium, capsys):
     revenium.reject_keys[_tid(0)] = 422
-    monkeypatch.setenv("REVENIUM_METERING_API_KEY", "rev_mk_test_FAKEKEY")
-    monkeypatch.setenv("REVENIUM_METERING_BASE_URL", revenium.url)
-
-    assert cli_main(["once", "--input", str(src), "--state", state]) == 0
+    now = [1000.0]
+    bridge = _bridge(tmp_path, _tool_lines(["rejected_tool", "ok_tool"]), http_sender(revenium), now)
+    bridge.flush()
+    bridge.close()
     capsys.readouterr()
 
-    assert cli_main(["status", "--state", state]) == 0
-    status = json.loads(capsys.readouterr().out)
-    assert status["dead_letter"] == 1 and status["sent"] == 1
-
-    assert cli_main(["dead-letter", "--state", state]) == 0
+    assert cli_main(["status", "--state", str(tmp_path / "state.db")]) == 0
     out = capsys.readouterr().out
-    (row,) = [json.loads(l) for l in out.splitlines()]
+    counts, row = [json.loads(l) for l in out.splitlines()]
+    assert counts["dead_letter"] == 1 and counts["sent"] == 1
     assert row["transactionId"] == _tid(0) and row["status"] == 422 and row["reason"] == "rejected"
     assert row["code"] == "invalid_request"
     assert "rejected_tool" not in out and "body" not in row  # no event content
-
-    del revenium.reject_keys[_tid(0)]
-    assert cli_main(["dead-letter", "--state", state, "--requeue-all"]) == 0
-    assert json.loads(capsys.readouterr().out) == {"requeued": 1, "refused": 0}
-    assert cli_main(["once", "--input", str(src), "--state", state]) == 0
-    assert _tid(0) in revenium.stored
 
 
 def test_status_on_a_missing_state_file_does_not_create_one(tmp_path):
@@ -258,47 +221,28 @@ def test_ingest_only_rescans_pending_spans_of_the_traces_it_touched(tmp_path, mo
     assert len(resolved) == 50 and bridge.store.counts()["pending"] == 0
 
 
-# -- an 0.1.0 state file still opens --------------------------------------------------------
-def test_a_state_file_from_0_1_0_is_migrated(tmp_path):
+# -- a state file from any other version is refused, never read ---------------------------
+def test_a_state_file_from_another_version_is_refused(tmp_path, capsys):
+    from revenium_tool_events.store import StateFileError
+
     db = tmp_path / "old.db"
-    k1 = _tid(1)
-    body = json.dumps({"transactionId": k1, "toolId": "x", "operation": "execute", "durationMs": 1,
-                       "success": True, "timestamp": "2025-11-01T12:00:00.000Z"})
     con = sqlite3.connect(db)
     con.executescript("""
         CREATE TABLE outbox (transaction_id TEXT PRIMARY KEY, body TEXT NOT NULL,
           state TEXT NOT NULL DEFAULT 'ready', attempts INTEGER NOT NULL DEFAULT 0, created REAL NOT NULL);
-        CREATE INDEX outbox_ready ON outbox(state, created);
-        INSERT INTO outbox(transaction_id, body, state, created) VALUES ('k2', '{"toolId": "y"}', 'rejected', 1.0);
+        INSERT INTO outbox VALUES ('k1', '{}', 'ready', 1, 1.0);
     """)
-    con.execute("INSERT INTO outbox(transaction_id, body, created) VALUES (?, ?, 1.0)", (k1, body))
     con.commit(); con.close()
-    sender = RecordingSender()
-    bridge = Bridge(Store(str(db)), sender, clock=lambda: 1000.0)
-    bridge.flush()
-    assert [tid for tid, _ in sender.sends] == [k1]
-    counts = bridge.store.counts()
-    assert counts["sent"] == 1 and counts["dead_letter"] == 1 and "rejected" not in counts
-    (row,) = bridge.store.dead_letters()
-    assert row["transactionId"] == "k2" and row["reason"] == "rejected"
+    before = db.read_bytes()
+    with pytest.raises(StateFileError, match="Move it aside"):
+        Store(str(db))
+    assert cli_main(["status", "--state", str(db)]) == 2
+    assert str(db) in capsys.readouterr().err
+    assert db.read_bytes() == before                       # not read into, not changed
 
 
 def test_sent_outcome_is_still_sent(tmp_path):
     assert classify(201, "") == SENT and classify(409, "idempotency_key_mismatch") == SENT
-
-
-def test_requeue_refuses_what_may_already_be_stored_past_the_idempotency_window(tmp_path):
-    """A timed-out event may have landed; after 24 hours its key no longer protects a resend."""
-    sender = ByTool({}, raise_for={"maybe_landed"})
-    now = [1000.0]
-    bridge = _bridge(tmp_path, _tool_lines(["maybe_landed"]), sender, now, Config(retry_window_seconds=86400))
-    bridge.flush()
-    now[0] += 86401
-    bridge.tick()
-    assert bridge.store.dead_letters()[0]["reason"] == "retry_window_expired"
-    assert bridge.store.requeue(None, now[0]) == (0, [_tid(0)])
-    assert bridge.store.counts()["dead_letter"] == 1
-    assert bridge.store.requeue(None, now[0], force=True) == (1, [])
 
 
 def test_an_unknown_send_outcome_is_retried_not_raised(tmp_path):
