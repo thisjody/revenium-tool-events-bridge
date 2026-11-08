@@ -42,6 +42,8 @@ def main(argv=None) -> int:
     sp = sub.add_parser("tail", help="follow the file and send its tool runs")
     sp.add_argument("--input", required=True, help="OTel Collector file exporter output (OTLP/JSON lines)")
     sp.add_argument("--state", required=True, help="SQLite state file")
+    sp.add_argument("--max-wait-seconds", type=float, default=900.0,
+                    help="how long a tool span waits for its agent span before it is sent without one")
     sp.add_argument("--skip-tool", action="append", default=[], metavar="TOOL_ID",
                     help="never send this tool (already metered by @meter_tool, meterTool or another "
                          "exporter); repeat for more")
@@ -70,7 +72,8 @@ def _tail(args) -> int:
         print(str(e), file=sys.stderr)
         return 2
     logging.getLogger("revenium_tool_events").info("sending tool events to %s", url)
-    bridge = Bridge(Store(args.state), HttpSender(key, url), Config(skip_tools=frozenset(args.skip_tool)))
+    config = Config(max_wait_seconds=args.max_wait_seconds, skip_tools=frozenset(args.skip_tool))
+    bridge = Bridge(Store(args.state), HttpSender(key, url), config)
     stopping = []
     for sig in (signal.SIGINT, signal.SIGTERM):
         signal.signal(sig, lambda *_: stopping.append(True))

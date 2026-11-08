@@ -52,6 +52,8 @@ def test_tail_runs_with_the_fixed_settings(tmp_path, monkeypatch):
     config = seen["config"]
     assert (config.max_rps, config.max_wait_seconds, config.skip_tools) == (100.0, 900.0, frozenset({"lookup"}))
     assert seen["run"][:2] == (src, 1.0)
+    seen, _, _ = _capture_cli(monkeypatch, tmp_path / "w", ["--max-wait-seconds", "42"])
+    assert seen["config"].max_wait_seconds == 42.0
 
 
 def test_cli_tail_follows_the_input_and_stops_on_sigterm_and_sigint(tmp_path, monkeypatch):
