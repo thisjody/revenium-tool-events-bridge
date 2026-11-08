@@ -35,7 +35,7 @@ import os
 import stat
 import time
 from dataclasses import dataclass
-from typing import Callable, FrozenSet, Optional, Protocol, Tuple
+from typing import Callable, FrozenSet, Optional, Protocol
 
 from .events import build_event, dynamic_tool_id, encode, invalid, is_tool_run, off_allow_list, tool_name
 from .otlp import Span, iter_spans
@@ -109,6 +109,9 @@ class Config:
 
 
 _WAIT = object()
+# A wait doesn't end while the input may still hold unread lines (they may carry the agent span).
+# If the input can't be read to its end, a wait still ends after this many times max_wait_seconds.
+HARD_WAIT_FACTOR = 10
 
 
 class Bridge:
@@ -129,6 +132,8 @@ class Bridge:
         self._carry = None  # (streak, rejected_streak) handed from one slice of a pass to the next
         self.sleep = sleep
         self._next_slot = 0.0
+        # False while the input is being read, and after a read that failed before reaching its end.
+        self._caught_up = True
 
     # -- attribution ------------------------------------------------------
     def _resolve(self, tool: Span):
@@ -176,13 +181,15 @@ class Bridge:
         """Queue every pending tool span whose agent is now known, or whose wait is over.
 
         ``trace_ids`` limits the scan to the traces that just got new spans,
-        the only ones whose attribution can have changed; ``expired_only``
-        limits it to spans whose wait is over. ``final`` releases everything.
+        the only ones whose attribution can have changed; no wait ends there, since
+        more input may follow. ``expired_only`` limits it to spans whose wait is over.
+        ``final`` releases everything.
         """
+        limit = self.config.max_wait_seconds * (1 if self._caught_up else HARD_WAIT_FACTOR)
         if final:
             candidates = self.store.pending()
         elif expired_only:
-            candidates = self.store.pending(seen_before=now - self.config.max_wait_seconds)
+            candidates = self.store.pending(seen_before=now - limit)
         else:
             candidates = self.store.pending(trace_ids=trace_ids or ())
         for tool, first_seen in candidates:
@@ -191,7 +198,7 @@ class Bridge:
                 continue
             resolved = self._resolve(tool)
             if resolved is _WAIT:
-                if not final and now - first_seen < self.config.max_wait_seconds:
+                if not final and (not expired_only or now - first_seen < limit):
                     continue
                 log.info("tool span %s: an ancestor span never arrived; sending with what is known", tool.span_id)
                 resolved = self._walk(tool, waited=True)
@@ -501,7 +508,27 @@ class Bridge:
         return os.fstat(self._fh.fileno()).st_size < self.store.offset()
 
     def process_file(self, path: str) -> int:
-        """Ingest every complete line after the stored position; returns lines read."""
+        """Ingest every complete line after the stored position; returns lines read.
+
+        Waits for agent spans are timed out only after the input has been read to its end:
+        after a restart, a backlog is read before any wait can run out.
+        """
+        self._caught_up = False
+        lines = self._process_file(path)
+        self._caught_up = True
+        self._expire_waits()
+        return lines
+
+    def _expire_waits(self) -> None:
+        self.store.begin()
+        try:
+            self._release_pending(self.clock(), expired_only=True)
+            self.store.commit()
+        except Exception:
+            self.store.rollback()
+            raise
+
+    def _process_file(self, path: str) -> int:
         try:
             st = os.stat(path)
         except OSError:
