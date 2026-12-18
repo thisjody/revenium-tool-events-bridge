@@ -123,8 +123,9 @@ Each event in the outbox is sent on its own schedule. Tool events don't depend o
 | Revenium answers | The event | Sending |
 |---|---|---|
 | 2xx, or `409 idempotency_key_mismatch` | marked sent | continues |
-| 400, 413, 422, other 409s and other 4xx | moved to the **dead-letter table** with its HTTP status, error code and reason `rejected`, logged by event key | continues; five in a row pause the pass |
+| 400, 413, 422, other 409s and other 4xx | moved to the **dead-letter table** with its HTTP status, error code and reason `rejected`, logged by event key | continues; five with no successful send between them pause the pass |
 | 5xx, 408, 425, `409 idempotency_key_in_progress`, a timeout or network error | retried later under the same `Idempotency-Key` and body, with its own backoff (1 s, 2 s, 4 s ... up to 5 minutes) | continues |
+| an interim 1xx answer (such as `103 Early Hints`) | retried later, as above, on a new connection | continues |
 | 429 | retried later, as above | pauses this pass; the bridge backs off |
 | a 3xx, 401, 403 or 404 (wrong address or key, for every event) | kept | pauses; the bridge backs off up to 5 minutes, or longer if a `Retry-After` asks (capped at an hour) |
 
@@ -132,7 +133,7 @@ Five transient failures in a row read as an outage, not a bad event, and pause t
 
 **Staying inside Revenium's limits** ([Rate Limits](https://docs.revenium.io/integrations/rate-limits)):
 - Sends are paced to 100 per second, Revenium's per-key ceiling on `/meter/v2/**`. The rate is fixed; if an SDK meters completions under the same key, give the bridge its own key.
-- Five 4xx rejections in a row pause the pass. Revenium puts a key with sustained 4xx into a cooldown that doubles up to an hour, and that would also slow the key's completion metering.
+- Five 4xx rejections with no successful send between them pause the pass. Revenium puts a key with sustained 4xx into a cooldown that doubles up to an hour, and that would also slow the key's completion metering.
 - Every pause waits at least as long as Revenium's `Retry-After`, and a retried event waits at least that long too.
 - Every event is checked locally before it is sent: the published schema's fields and types, the required `toolId` and `timestamp`, the `agenticJobId` pattern, an explicit `success`, and a UUID `transactionId` that equals the `Idempotency-Key`. Each is also checked against what the bridge itself builds: no `costUsd`, `subscriberCredential` or `workflowId`, identifiers where it writes identifiers, names where it writes names, and nothing in `usageMetadata` but its five ids. A row put in the outbox by anything else fails here. An event that fails is never sent. It goes to the dead-letter table with reason `invalid`, so a bad body can't put the key into that cooldown.
 
