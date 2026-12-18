@@ -16,6 +16,77 @@ It is built to the contract in [`revenium/revenium-mlflow-sdk`](https://github.c
 
 It is offered as input to that SDK's Phase 5 (tool metering), for frameworks that emit OTel GenAI spans directly rather than through MLflow.
 
+## How it fits together
+
+```
+ agent framework (ADK, Strands, ...)
+   │  spans over OTLP to 127.0.0.1:4318 (http) or 127.0.0.1:4317 (grpc)
+   ▼
+ OTel Collector  collector/otel-collector.yaml
+   │  strips content: listed attributes only, exception.type only, status messages blanked
+   │  file exporter: one export per line to /var/lib/otel/genai-traces.jsonl, rotated by rename
+   ▼
+ READ  bridge.py _process_file, _read_lines
+   │  follows the file from the offset saved in state.db; a rotated file is read to its end first
+   │  otlp.py iter_spans keeps 11 named attributes; free text is dropped as it is read
+   ▼
+ INGEST ONE LINE  bridge.py ingest_line: everything below is one SQLite transaction in state.db
+   │  every span ─▶ spans table (ids, parent, operation, agent/job/org/product names)
+   │  an execute_tool span that names a tool ─▶ pending table, keyed (trace_id, span_id)
+   │  a pending span whose invoke_agent ancestor has arrived, or whose wait ran out ─▶ build_event
+   │     transactionId = uuid5(namespace, "<trace_id>:<span_id>"), body = canonical JSON
+   │     ─▶ outbox table, keyed by transactionId; not queued if the key is already in outbox or done
+   │  the new file offset
+   ▼
+ SEND  bridge.py flush, each event on its own schedule
+   │  local check (invalid, off_allow_list) ── fails ──▶ dead_letter table, never sent
+   │  mark_attempted: the first attempt's time is committed before the POST
+   │  sender.py HttpSender: POST /meter/v2/tool/events
+   │     Idempotency-Key = transactionId, the same body on every attempt
+   ▼
+ REVENIUM tool events API
+   │  2xx, or 409 idempotency_key_mismatch ─▶ outbox row marked sent
+   │  5xx, 408, 425, 429, 409 in progress, timeout or network error ─▶ retried later, same key and body
+   │     still failing 23 h after the first attempt ─▶ dead_letter
+   │  other 4xx ─▶ dead_letter
+   │  3xx, 401, 403, 404 ─▶ the whole outbox is held and sending backs off
+   ▼
+ READ-BACK  (not part of the bridge)
+    revenium-tool-events status (cli.py): outbox counts and dead letters from state.db
+    verification/harness/tools/supervisor.py reconcile:
+       GET /profitstream/v2/api/sources/metrics/tool/events, Revenium's line items,
+       matched by transactionId to the tool spans the soak generator wrote
+
+ COUNTED ONCE
+   a span read again (retried export, a line replayed after a crash)
+      ─▶ same transactionId ─▶ the outbox already has it, one row
+   a crash after the POST, before the sent mark ─▶ resent with the same key and body ─▶ Revenium replays it
+   a duplicate span after its outbox row is pruned (24 h) ─▶ key kept in done for 30 days ─▶ not queued
+
+ REPLAY WITH LOST STATE  (state.db gone, the same input read again)
+   a new state.db reads the input from offset 0 ─▶ same spans ─▶ same transactionIds, same bytes
+   inside Revenium's 24 h:  same key, same body  ─▶ Revenium returns its first answer, stores nothing new
+                            same key, other body ─▶ 409 idempotency_key_mismatch ─▶ counted as sent
+   after 24 h Revenium has forgotten the key and stores the event again
+```
+
+- **Agent framework.** Emits OTel GenAI spans as it already does. Nothing is added to the agent.
+- **Collector.** The recipe in `collector/otel-collector.yaml` strips content and writes each export as one JSON
+  line to a file. The bridge does not depend on the strip: it reads only the attributes it names either way.
+- **Read.** The bridge follows the file like `tail -F`, from the offset it saved. Prompts, arguments, results and
+  messages are never read.
+- **Ingest.** One input line is one transaction: span skeletons, pending tool spans, finished events and the new
+  offset are committed together, so after a crash the line is either all there or read again. A tool span waits in
+  `pending` until its agent span arrives, or until `--max-wait-seconds` runs out.
+- **State.** One SQLite file. `outbox` holds each queued key; once its row is pruned, `done` keeps the key until
+  30 days after it was queued. That is what stops a second event for one tool run while the state file exists.
+- **Send.** Each event is checked locally, then POSTed with its `transactionId` as the `Idempotency-Key`. The
+  attempt is recorded before the POST, so a POST cut off by a crash still counts toward the 23-hour retry window.
+- **Revenium.** Keeps one event per key. Its 24-hour idempotency is what deduplicates a replay after the state
+  file is lost. The bridge stops resending 23 hours after the first attempt, an hour inside that.
+- **Read-back.** The bridge never reads Revenium. `status` shows the local counts. The soak harness reads
+  Revenium's line items and checks for one per tool span.
+
 ## What it does
 
 ```
