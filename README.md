@@ -1,20 +1,6 @@
 # revenium-tool-events-bridge
 
-Meter agent tool runs in Revenium from the OpenTelemetry spans your agent framework already emits.
-
-Revenium's OTLP endpoint meters model calls. It skips `execute_tool`, `invoke_agent` and `create_agent` spans on purpose, because they are not LLM calls ([OTLP Integration](https://docs.revenium.io/integrations/otlp-integration)). That leaves tool runs unmetered for anyone whose only instrumentation is OTel. This bridge fills that gap. It reads `execute_tool` spans and posts one event per tool run to Revenium's tool events API (`POST /meter/v2/tool/events`), attributed to the agent that ran the tool.
-
-**Status:** accepted by Revenium's live API (2026-11-04). Every event from the ADK and Strands fixtures was accepted, a replay with lost state was deduplicated, and the read-back matches on tool, success and count. See [Verified live](#verified-live) for exactly what was and wasn't confirmed. Every event also validates against Revenium's published `ToolEventMetadataResource` schema, closed to unknown fields.
-
-## Lineage
-
-Built fresh, in the shape of [`revenium/ark-revenium-bridge`](https://github.com/revenium/ark-revenium-bridge). Like that bridge, it reads the OTel Collector's `file` exporter output and posts to Revenium. Ark's bridge meters LLM spans; this one meters the tool spans beside them.
-
-It is built to the contract in [`revenium/revenium-mlflow-sdk`](https://github.com/revenium/revenium-mlflow-sdk):
-- `metering/tools.py` asks for exactly one event per logical tool execution, keyed by default on `(trace_id, span_id)`;
-- `tracing/eligibility.py` keeps `execute_tool` and `invoke_agent` out of the completion path, to avoid double counting.
-
-It is offered as input to that SDK's Phase 5 (tool metering), for frameworks that emit OTel GenAI spans directly rather than through MLflow.
+This bridge bills each agent tool run in Revenium once, and that promise lives on a key. Every event goes to Revenium under an `Idempotency-Key` derived from its span, and Revenium answers a resend under a key it has seen with its first answer for 24 hours, then forgets the key. After the first live run against Revenium's API (2026-11-04) was accepted, deeper checking found paths that could put a tool run back on the wire after Revenium had forgotten its key, where it would be stored, and billed, a second time: a crash between the POST and the mark that says sent, a host clock stepped back, and a duplicate span exported more than a day later. Version 0.2.0 starts a 23-hour retry window at each event's first POST attempt, keeps sent keys for 30 days to drop late duplicates, and removes everything the promise doesn't need (see [What was found and fixed](VERIFICATION.md#what-was-found-and-fixed)).
 
 ## How it fits together
 
@@ -68,6 +54,28 @@ It is offered as input to that SDK's Phase 5 (tool metering), for frameworks tha
   lost. The bridge stops resending an hour inside it.
 - **The bridge never reads Revenium back.** `status` shows what it sent and what it set aside; checking what
   Revenium stored is a separate step (see [Verified live](#verified-live)).
+
+## How it was verified
+
+[VERIFICATION.md](VERIFICATION.md) records what ran, on which commit, what it showed, what it doesn't cover, and the mistakes in our own testing. The gate passed on `a3be530`; its runtime code is `0597bbf`'s, and every later commit touches only tests, `verification/` and docs. The billing guarantee rests on a fake Revenium that forgets a key 24 hours after storing it, on a clock the test controls, and a stateful property test that drives the real bridge through crashes, rotations, timeouts, server errors and clock jumps and checks after every step that nothing was billed twice: 2,000 runs of up to 60 steps on this version's runtime, nothing found. Around those: the suite on Python 3.10 to 3.13, mutation testing, a security scan, blind whole-tree reviews (the last found no path that bills an event twice; what it did find is under [Known limits](#known-limits)), and soaks and a load test against the real API, where two one-hour chaos soaks billed 970 of 970 and 978 of 978 exactly once.
+
+## What it meters
+
+Meter agent tool runs in Revenium from the OpenTelemetry spans your agent framework already emits.
+
+Revenium's OTLP endpoint meters model calls. It skips `execute_tool`, `invoke_agent` and `create_agent` spans on purpose, because they are not LLM calls ([OTLP Integration](https://docs.revenium.io/integrations/otlp-integration)). That leaves tool runs unmetered for anyone whose only instrumentation is OTel. This bridge fills that gap. It reads `execute_tool` spans and posts one event per tool run to Revenium's tool events API (`POST /meter/v2/tool/events`), attributed to the agent that ran the tool.
+
+**Status:** accepted by Revenium's live API (2026-11-04). Every event from the ADK and Strands fixtures was accepted, a replay with lost state was deduplicated, and the read-back matches on tool, success and count. See [Verified live](#verified-live) for exactly what was and wasn't confirmed. Every event also validates against Revenium's published `ToolEventMetadataResource` schema, closed to unknown fields.
+
+## Lineage
+
+Built fresh, in the shape of [`revenium/ark-revenium-bridge`](https://github.com/revenium/ark-revenium-bridge). Like that bridge, it reads the OTel Collector's `file` exporter output and posts to Revenium. Ark's bridge meters LLM spans; this one meters the tool spans beside them.
+
+It is built to the contract in [`revenium/revenium-mlflow-sdk`](https://github.com/revenium/revenium-mlflow-sdk):
+- `metering/tools.py` asks for exactly one event per logical tool execution, keyed by default on `(trace_id, span_id)`;
+- `tracing/eligibility.py` keeps `execute_tool` and `invoke_agent` out of the completion path, to avoid double counting.
+
+It is offered as input to that SDK's Phase 5 (tool metering), for frameworks that emit OTel GenAI spans directly rather than through MLflow.
 
 ## What it does
 
