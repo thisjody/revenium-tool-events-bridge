@@ -293,6 +293,9 @@ On 92f5425, which has this version's runtime, 2,000 runs of up to 60 steps each 
 
 The suite was also put through mutation testing with mutmut. On 92f5425, which has this version's runtime, it killed 77.6% of 2,474 mutants. Every survivor on a line changed since 0.1.x was triaged, and the gaps that could change a bill got tests that kill them. See [VERIFICATION.md](VERIFICATION.md). Tests written from earlier mutation runs are in `tests/test_gaps_*.py`.
 
+The story behind this repo is on epistemic.sh: [revenium-tool-events-bridge](https://epistemic.sh/repos/revenium-tool-events-bridge/). It opens from
+[what it can't do](https://epistemic.sh/repos/what-it-cant-do/), which ties this repo to the others.
+
 ## Feedback
 
 Corrections are wanted, on the exactly-once billing paths most of all: any sequence of crashes, retries, rotations or clock changes that bills a tool run twice, or loses one this README doesn't say can be missed. `VERIFICATION.md` ends with where we'd look next.
