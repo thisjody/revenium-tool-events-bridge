@@ -293,6 +293,16 @@ On 92f5425, which has this version's runtime, 2,000 runs of up to 60 steps each 
 
 The suite was also put through mutation testing with mutmut. On 92f5425, which has this version's runtime, it killed 77.6% of 2,474 mutants. Every survivor on a line changed since 0.1.x was triaged, and the gaps that could change a bill got tests that kill them. See [VERIFICATION.md](VERIFICATION.md). Tests written from earlier mutation runs are in `tests/test_gaps_*.py`.
 
+## Feedback
+
+Corrections are wanted, on the exactly-once billing paths most of all: any sequence of crashes, retries, rotations or clock changes that bills a tool run twice, or loses one this README doesn't say can be missed. `VERIFICATION.md` ends with where we'd look next.
+
+- Open an issue on this repository, one point per issue, citing the section of `VERIFICATION.md` or the file and line. A one-line "a crash between ... and ... resends after Revenium forgets the key, because ..." is enough.
+- If something does not run, paste the command and the output.
+- If a statement here reads stronger than its evidence, say which one. That is the most useful kind.
+
+Every correction is fixed with a failing check first where one is possible, and is credited in `VERIFICATION.md` unless you ask otherwise.
+
 ## License
 
 MIT
