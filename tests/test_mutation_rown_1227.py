@@ -89,12 +89,14 @@ def test_an_event_retried_all_day_is_not_billed_twice(tmp_path, now, revenium_24
     that first POST, and nothing is sent once Revenium has forgotten the key."""
     _, store, bridge, tid = _first_post_lands_then_503(tmp_path, now, revenium_24h)
     first_post = revenium_24h._stored_at[tid]
-    _run_for(bridge, now, 25 * HOUR)
-    del revenium_24h.fail_keys[tid]      # Revenium recovers after it has forgotten the key
-    _run_for(bridge, now, 2 * HOUR)
+    _run_for(bridge, now, 24 * HOUR + 60, step=60.0)
+    del revenium_24h.fail_keys[tid]      # Revenium recovers just after it has forgotten the key
+    _run_for(bridge, now, 2 * HOUR, step=60.0)
     assert list(Counter(revenium_24h.billed).values()) == [1]
     assert revenium_24h._stored_at[tid] == first_post
-    assert store.counts()["dead_letter"] == 1
+    [dead] = store.dead_letters()
+    assert dead["reason"] == "retry_window_expired"
+    assert dead["deadAt"] <= first_post + 23 * HOUR + 60   # 23 hours from the first POST, not later
 
 
 # -- m04: a dead-lettered key is kept for dedup after the prune ---------------------------------
@@ -122,3 +124,6 @@ def test_a_late_duplicate_of_a_dead_lettered_event_is_not_billed_again(tmp_path,
     bridge.process_file(str(src)); bridge.tick(); bridge.flush()
     _run_for(bridge, now, HOUR)
     assert list(Counter(revenium_24h.billed).values()) == [1]
+    assert store.offset() == src.stat().st_size                  # the duplicate line was read
+    assert store.pending() == []
+    assert store.db.execute("SELECT COUNT(*) FROM done WHERE transaction_id=?", (tid,)).fetchone()[0] == 1
