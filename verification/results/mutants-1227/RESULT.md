@@ -24,11 +24,13 @@ m02, m03 and m04 also survived the property test run alone at 300 examples.
 
 `tests/test_mutation_rown_1227.py`, four tests: two at the store (the window's start never moves; a pruned dead key isn't queued again) and two end to end against the fake Revenium that forgets a key after 24 hours (a first POST lands unseen, then 503s; the event must not be billed twice).
 
-| | Control | m02 | m04 | m03 |
-|---|---|---|---|---|
-| New tests | 4 passed | 3 failed, one of them `billed == [2]` | 2 failed, one of them `billed == [2]` | 4 passed |
+| | Control | m02 | m04 | 24.5-hour window | m03 |
+|---|---|---|---|---|---|
+| New tests | 4 passed | 3 failed, one of them `billed == [2]` | 2 failed, one of them `billed == [2]` | 2 failed, one of them `billed == [2]` | 4 passed |
 
-Under each of m02 and m04 an end-to-end test shows the event billed twice. The whole suite with the new file: 360 passed, 1 xfailed.
+Under each of m02, m04 and a retry window planted at 24.5 hours, an end-to-end test shows the event billed twice. The retry-window test steps the clock a minute at a time, lets Revenium recover just after it forgets the key, and checks the event was dead-lettered as `retry_window_expired` no later than 23 hours after its first POST. The late-duplicate test also checks the duplicate line was read and the key is still in `done`. The whole suite with the new file: 360 passed, 1 xfailed.
+
+A blind whole-tree review of the tree with these tests found no path that bills an event twice. Its findings on the code are now in the README's Known limits (a wrong address answered with another 4xx, a local failure that never clears, a collector killed mid-line, an old state file moved aside).
 
 ## Not done
 

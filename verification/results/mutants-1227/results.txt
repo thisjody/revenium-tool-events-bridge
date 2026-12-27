@@ -23,3 +23,7 @@ r2_m02_mark_attempted_every_time: 3 failed, 1 passed in 3.36s
 r2_m04_dead_keys_not_remembered: 2 failed, 2 passed in 2.41s
 control__full: 360 passed, 1 xfailed in 57.13s
 m03_crash_cut_post_not_counted__new: ============================== 4 passed in 2.44s ===============================
+# final tests (sha256 41b1c2c7…): r4_control: 360 passed, 1 xfailed in 54.19s
+# final tests (sha256 41b1c2c7…): r4_m02_mark_attempted_every_time: 3 failed, 1 passed in 4.12s
+# final tests (sha256 41b1c2c7…): r4_m04_dead_keys_not_remembered: 2 failed, 2 passed in 3.21s
+# final tests (sha256 41b1c2c7…): r4_m05b: 2 failed, 2 passed in 3.25s
