@@ -10,9 +10,9 @@ Every job ran on specter-lid. The Discobox jobs ran in sandboxes with egress den
 | Suite (host, 3.10 / 3.11 / 3.12 / 3.13), all tests | f7da8b6 | rteb-hostmatrix-f7da8b6 | PASS: 356 passed, 1 xfailed on each |
 | Stateful property test, 4 shards × 500 examples × 60 steps | 92f5425 | rteb-prop-92f5425 | PASS: 4/4 shards, no falsifying example |
 | Mutation, src/revenium_tool_events/, 3 shards × 2 | 92f5425 | rteb-mut-92f5425 | 2,474 mutants: 1,921 killed (77.6%), 546 survived, 6 timeout, 1 no tests. Triage in [../mutation-92f5425/TRIAGE.md](../mutation-92f5425/TRIAGE.md) |
-| Kill check, 33 targeted survivors | 6e270c9 (tests only) | rteb-mutk-92a | PASS: 33/33 killed |
-| MCP nested-span tests | 5747145 (tests only) | rteb-mcp-1 | PASS: 340 passed, 1 xfailed |
-| Harness tests (lid host) | 5747145 | rteb-plant-1 | PASS: 63 passed. The planted attribution defect fails the reconcile |
+| Kill check, 33 targeted survivors | 6e270c9 (tests only; in this history as 53c4684, a cherry-pick with the same patch) | rteb-mutk-92a | PASS: 33/33 killed |
+| MCP nested-span tests | 5747145 (tests only; in this history as f6e752b, a cherry-pick with the same patch) | rteb-mcp-1 | PASS: 340 passed, 1 xfailed |
+| Harness tests (lid host) | 5747145 (f6e752b here) | rteb-plant-1 | PASS: 63 passed. The planted attribution defect fails the reconcile |
 
 The 1 xfail is the documented limit in which two rotations inside one POST lose the middle file (`tests/test_gaps_load.py`).
 

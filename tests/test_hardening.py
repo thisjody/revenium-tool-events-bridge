@@ -15,7 +15,7 @@ from collections import Counter
 import pytest
 
 import spans as S
-from conftest import ROOT, RecordingSender, fixture_lines, run_lines
+from conftest import ROOT, RecordingSender, fixture_lines, flush_all, run_lines
 from revenium_tool_events import Bridge, Config, Store
 from revenium_tool_events.events import off_allow_list
 
@@ -33,7 +33,7 @@ def test_the_ancestor_walk_is_capped(tmp_path):
     lookups = []
     real = bridge.store.get_span
     bridge.store.get_span = lambda *a: lookups.append(a) or real(*a)
-    bridge.process_file(str(src)); bridge.flush()
+    bridge.process_file(str(src)); flush_all(bridge)   # one flush hands back after 5 s; drain them all
     # Uncapped, the walk is quadratic in the chain's depth (45,150 lookups here).
     assert len(lookups) <= depth * Config().max_ancestors
     agents = Counter(e.get("agent") for e in sender.events())

@@ -1,13 +1,13 @@
 # Hand-planted mutants on the billing path, 2026-12-27
 
-Runtime under test: a3be530 (runtime-identical to 0597bbf: `git diff --quiet 0597bbf a3be530 -- src/ pyproject.toml collector/`). Run on a Linux host, Python 3.11, one fresh copy of the tree per mutant, the whole default suite per mutant.
+Runtime under test: a3be530 (runtime-identical to 0597bbf: `git diff --quiet 0597bbf a3be530 -- src/ pyproject.toml collector/`). Run on a Linux host, Python 3.11.2, one fresh copy of the tree per mutant, the default suite per mutant with `-x`: each run stops at its first failing test, so a killed mutant's counts are partial.
 
 ## What ran
 
 18 mutants, one exact-string change each ([mutants.py](mutants.py)), plus a control with no change. Results, one line per mutant: [results.txt](results.txt).
 
 - Control: 356 passed, 1 xfailed.
-- **13 killed** by the default suite: m01, m05, m06, m07, m08, m10, m11, m12, m13, m14, m15, m17, m18 (m18 only by the property test).
+- **13 killed** by the default suite: m01, m05, m06, m07, m08, m10, m11, m12, m13, m14, m15, m17, m18.
 - **5 survived:** m02, m03, m04, m09, m16.
 
 ## The survivors
@@ -18,7 +18,7 @@ Runtime under test: a3be530 (runtime-identical to 0597bbf: `git diff --quiet 059
 - m09: `Retry-After` without its one-hour cap in the sender. Equivalent end to end: the flush clamps again with the same constant.
 - m16: the event body encoded without `sort_keys`. Equivalent in practice: the body is built with keys in a fixed order.
 
-m02, m03 and m04 also survived the property test run alone at 300 examples.
+m02, m03 and m04 also survived the property test run alone at 300 examples (the "property test alone" lines of [results.txt](results.txt)).
 
 ## Tests added
 

@@ -27,3 +27,7 @@ m03_crash_cut_post_not_counted__new: ============================== 4 passed in 
 # final tests (sha256 41b1c2c7…): r4_m02_mark_attempted_every_time: 3 failed, 1 passed in 4.12s
 # final tests (sha256 41b1c2c7…): r4_m04_dead_keys_not_remembered: 2 failed, 2 passed in 3.21s
 # final tests (sha256 41b1c2c7…): r4_m05b: 2 failed, 2 passed in 3.25s
+# property test alone, HYPOTHESIS_PROFILE=long RTEB_PROP_EXAMPLES=300 (lid ~/scratch/rown-a/results2)
+m02_mark_attempted_every_time: 1 passed in 59.33s
+m03_crash_cut_post_not_counted: 1 passed in 62.35s (0:01:02)
+m04_dead_keys_not_remembered: 1 passed in 52.91s
