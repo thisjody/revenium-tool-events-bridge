@@ -1,0 +1,25 @@
+control: 356 passed, 1 xfailed in 57.94s
+m01_enqueue_ignores_done: 1 failed, 298 passed, 1 xfailed in 48.28s
+m02_mark_attempted_every_time: 356 passed, 1 xfailed in 55.48s
+m03_crash_cut_post_not_counted: 356 passed, 1 xfailed in 53.76s
+m04_dead_keys_not_remembered: 356 passed, 1 xfailed in 53.49s
+m05_retry_window_24h: 1 failed, 161 passed, 1 xfailed in 31.69s
+m06_key_mismatch_retried: 1 failed, 33 passed in 8.24s
+m07_404_not_halt: 1 failed, 214 passed, 1 xfailed in 37.37s
+m08_interim_1xx_not_dropped: 1 failed, 145 passed, 1 xfailed in 22.78s
+m09_retry_after_uncapped: 356 passed, 1 xfailed in 52.20s
+m10_halt_keeps_attempt_mark: 1 failed, 84 passed in 17.14s
+m11_429_no_pause: 1 failed, 67 passed in 11.59s
+m12_no_recheck_window_before_post: 1 failed, 85 passed in 13.47s
+m13_ancestor_overrides_own_attrs: 1 failed, 113 passed in 16.80s
+m14_skip_tools_ignored: 1 failed, 319 passed, 1 xfailed in 55.67s
+m15_retry_after_ignored_per_event: 1 failed, 199 passed, 1 xfailed in 40.56s
+m16_body_not_canonical: 356 passed, 1 xfailed in 57.45s
+m17_foreign_state_file_opened: 1 failed, 73 passed in 13.44s
+m18_txid_order_swapped: 1 failed in 283.94s (0:04:43)
+# new tests (tests/test_mutation_rown_1227.py), lid ~/scratch/rown-c
+r2_control: 4 passed in 2.41s
+r2_m02_mark_attempted_every_time: 3 failed, 1 passed in 3.36s
+r2_m04_dead_keys_not_remembered: 2 failed, 2 passed in 2.41s
+control__full: 360 passed, 1 xfailed in 57.13s
+m03_crash_cut_post_not_counted__new: ============================== 4 passed in 2.44s ===============================

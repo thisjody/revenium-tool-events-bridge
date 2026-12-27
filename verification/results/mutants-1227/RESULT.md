@@ -1,0 +1,36 @@
+# Hand-planted mutants on the billing path, 2026-12-27
+
+Runtime under test: a3be530 (runtime-identical to 0597bbf: `git diff --quiet 0597bbf a3be530 -- src/ pyproject.toml collector/`). Run on a Linux host, Python 3.11, one fresh copy of the tree per mutant, the whole default suite per mutant.
+
+## What ran
+
+18 mutants, one exact-string change each ([mutants.py](mutants.py)), plus a control with no change. Results, one line per mutant: [results.txt](results.txt).
+
+- Control: 356 passed, 1 xfailed.
+- **13 killed** by the default suite: m01, m05, m06, m07, m08, m10, m11, m12, m13, m14, m15, m17, m18 (m18 only by the property test).
+- **5 survived:** m02, m03, m04, m09, m16.
+
+## The survivors
+
+- **m02: `mark_attempted` sets `first_attempt` on every POST, not only the first.** The retry window would restart at each retry, so an event whose first POST landed unseen could be retried past Revenium's 24 hours and stored twice. The code is correct; nothing tested it.
+- **m04: `prune_outbox` keeps only sent keys in `done`, not dead-lettered ones.** A late duplicate of a dead-lettered event whose POST may have landed would be queued and sent again. The code is correct; nothing tested it.
+- m03: a crash-cut POST counted as 0 attempts in its dead-letter row. Bookkeeping only (the count an operator sees), no bill. No test added.
+- m09: `Retry-After` without its one-hour cap in the sender. Equivalent end to end: the flush clamps again with the same constant.
+- m16: the event body encoded without `sort_keys`. Equivalent in practice: the body is built with keys in a fixed order.
+
+m02, m03 and m04 also survived the property test run alone at 300 examples.
+
+## Tests added
+
+`tests/test_mutation_rown_1227.py`, four tests: two at the store (the window's start never moves; a pruned dead key isn't queued again) and two end to end against the fake Revenium that forgets a key after 24 hours (a first POST lands unseen, then 503s; the event must not be billed twice).
+
+| | Control | m02 | m04 | m03 |
+|---|---|---|---|---|
+| New tests | 4 passed | 3 failed, one of them `billed == [2]` | 2 failed, one of them `billed == [2]` | 4 passed |
+
+Under each of m02 and m04 an end-to-end test shows the event billed twice. The whole suite with the new file: 360 passed, 1 xfailed.
+
+## Not done
+
+- No test for m03 (bookkeeping, no bill).
+- No code removed. A read of `src/` for code that could go found about 3.4% (61 of 1,813 lines) removable without a change in behaviour, mostly one transaction helper for eight hand-written begin/commit/rollback sites. None of it was taken.
