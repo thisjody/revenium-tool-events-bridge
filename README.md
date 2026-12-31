@@ -109,13 +109,13 @@ Keep sending model spans to Revenium however you already do; the bridge and its 
 
 ### Keep `toolId` low-cardinality
 
-Revenium registers every `toolId` it hasn't seen as a new tool priced at $0 (BACK-5127 in `revenium-mcp`). Strict ingestion doesn't cover tools. So a `toolId` that carries a per-call value, such as an argument, a URL, a call id or a timestamp, adds a registry row per call, and every one of those calls is metered at $0.
+Revenium registers every `toolId` it hasn't seen as a new tool priced at $0 (Revenium's ticket BACK-5127, named in its [`revenium-mcp`](https://github.com/revenium/revenium-mcp) server). Strict ingestion doesn't cover tools. So a `toolId` that carries a per-call value, such as an argument, a URL, a call id or a timestamp, adds a registry row per call, and every one of those calls is metered at $0.
 
 `toolId` is `gen_ai.tool.name`, or, when that is missing or isn't an identifier, the tool named in the span name (`execute_tool <name>`), and nothing else: never arguments, never `gen_ai.tool.call.id` (that goes in `usageMetadata.toolCallId`). Name tools the way you'd register them, one name per priced tool, and register each name in the Tool Registry before it's sent. As a guard, a tool event whose `toolId` contains a URL, a UUID, a hex id of 16 or more characters with at least one digit, or a number of 8 or more digits is not sent. It goes to the dead-letter table with reason `dynamic_tool_id` and is never sent; give the tool a stable name.
 
 ### Agentic jobs must exist first
 
-hermes-revenium learned that Revenium creates a job for any `agenticJobId` it hasn't seen, with an empty name and type that the job's real create later can't set (it gets a 409). That was through completions. For tool events, the live run saw the opposite: a tool event naming an unseen job was accepted (201) and no job was created (`GET /v2/api/jobs/{id}` still answered 404 three minutes later). Either way, the event doesn't land on a job that doesn't exist. This bridge doesn't create jobs. Set `revenium.job.id` only on spans whose job your code has already created with Revenium's jobs API. Otherwise leave it unset and the tool events go without a job.
+[hermes-revenium](https://github.com/revenium/hermes-revenium), Revenium's cost-tracking plugin for the Hermes agent, learned that Revenium creates a job for any `agenticJobId` it hasn't seen, with an empty name and type that the job's real create later can't set (it gets a 409). That was through completions. For tool events, the live run saw the opposite: a tool event naming an unseen job was accepted (201) and no job was created (`GET /v2/api/jobs/{id}` still answered 404 three minutes later). Either way, the event doesn't land on a job that doesn't exist. This bridge doesn't create jobs. Set `revenium.job.id` only on spans whose job your code has already created with Revenium's jobs API. Otherwise leave it unset and the tool events go without a job.
 
 ### What it never sends
 
